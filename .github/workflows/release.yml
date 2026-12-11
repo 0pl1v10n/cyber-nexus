@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            meson ninja-build xvfb \
+            libgtk-3-dev libglib2.0-dev libjson-glib-dev \
+            libsoup-3.0-dev libarchive-dev libsecret-1-dev
+
+      - name: Configure
+        run: |
+          meson setup build --prefix=/usr --buildtype=release \
+            -Dgithub_repo="${GITHUB_REPOSITORY}"
+
+      - name: Build
+        run: meson compile -C build
+
+      - name: Test
+        run: xvfb-run -a meson test -C build
+
+      - name: Stage the install tree
+        run: |
+          DESTDIR="$PWD/pkg" meson install -C build
+          tar -C pkg -czf "cyber-nexus-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" .
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "cyber-nexus-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" \
+            pack/pack.json \
+            --title "Cyber Nexus ${GITHUB_REF_NAME#v}" \
+            --generate-notes

@@ -1,0 +1,2 @@
+option('github_repo', type: 'string', value: 'laurence/cyber-nexus',
+       description: 'GitHub owner/repository used for app and pack updates')

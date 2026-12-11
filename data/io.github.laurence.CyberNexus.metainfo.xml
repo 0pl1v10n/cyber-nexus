@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.laurence.CyberNexus</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Cyber Nexus</name>
+  <summary>Curated Cyberpunk 2077 mod pack manager</summary>
+  <description>
+    <p>
+      Cyber Nexus installs and manages a curated Cyberpunk 2077 mod pack on
+      Linux. It detects the Steam/Proton installation, tracks the installed game
+      build, validates dependencies, and manages required and optional mods.
+    </p>
+    <p>
+      The pack is pack-first: a public manifest defines pinned mods and
+      dependencies, while a local overlay imports content the user already owns.
+      Multiplayer playstyles (OPEN//77, NightCoop, CyberMP) are managed as
+      clean-state profiles.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.laurence.CyberNexus.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+</component>

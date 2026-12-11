@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "status": "draft",
+  "pack_version": "0.1.0",
+  "min_app_version": "0.1.0",
+  "notes": "Seed manifest for the prototype. Framework entries are pinned to the Nexus file ids observed in a real 2.x install; the curated ~40-mod list still replaces and extends the frameworks below before release.",
+  "game": {
+    "steam_app_id": 1091500,
+    "nexus_domain": "cyberpunk2077",
+    "nexus_game_id": 3333,
+    "tested_builds": [
+      {
+        "build_id": "27201887",
+        "version": "2.x",
+        "status": "tested"
+      }
+    ]
+  },
+  "groups": [
+    {
+      "id": "core",
+      "name": "Core Frameworks",
+      "optional": false
+    },
+    {
+      "id": "appearance",
+      "name": "Appearance & Body",
+      "optional": true
+    },
+    {
+      "id": "stores",
+      "name": "Virtual Stores",
+      "optional": true
+    },
+    {
+      "id": "outfits",
+      "name": "Outfits (local overlay)",
+      "optional": true
+    },
+    {
+      "id": "multiplayer",
+      "name": "Multiplayer",
+      "optional": true
+    }
+  ],
+  "mods": [
+    {
+      "key": "cyber-engine-tweaks",
+      "name": "Cyber Engine Tweaks",
+      "nexus_mod_id": 107,
+      "file_id": 168615,
+      "version": "1.38.1",
+      "role": "core",
+      "default_enabled": true,
+      "group": "core",
+      "dependencies": {
+        "required": [],
+        "optional": [],
+        "recommended": []
+      },
+      "conflicts": []
+    },
+    {
+      "key": "red4ext",
+      "name": "RED4ext",
+      "nexus_mod_id": 2380,
+      "file_id": 176919,
+      "version": "1.31.1",
+      "role": "core",
+      "default_enabled": true,
+      "group": "core",
+      "dependencies": {
+        "required": [],
+        "optional": [],
+        "recommended": []
+      },
+      "conflicts": []
+    },
+    {
+      "key": "redscript",
+      "name": "redscript",
+      "nexus_mod_id": 1511,
+      "file_id": 167681,
+      "version": "0.5.32",
+      "role": "core",
+      "default_enabled": true,
+      "group": "core",
+      "dependencies": {
+        "required": [],
+        "optional": [],
+        "recommended": []
+      },
+      "conflicts": []
+    },
+    {
+      "key": "archivexl",
+      "name": "ArchiveXL",
+      "nexus_mod_id": 4198,
+      "file_id": 184341,
+      "version": "1.28.13",
+      "role": "core",
+      "default_enabled": true,
+      "group": "core",
+      "dependencies": {
+        "required": [
+          "red4ext"
+        ],
+        "optional": [
+          "redscript"
+        ],
+        "recommended": []
+      },
+      "conflicts": []
+    },
+    {
+      "key": "tweakxl",
+      "name": "TweakXL",
+      "nexus_mod_id": 4197,
+      "file_id": 177876,
+      "version": "1.12.2",
+      "role": "core",
+      "default_enabled": true,
+      "group": "core",
+      "dependencies": {
+        "required": [
+          "red4ext"
+        ],
+        "optional": [],
+        "recommended": []
+      },
+      "conflicts": []
+    },
+    {
+      "key": "codeware",
+      "name": "Codeware",
+      "nexus_mod_id": 7780,
+      "file_id": 185153,
+      "version": "1.21.6",
+      "role": "core",
+      "default_enabled": true,
+      "group": "core",
+      "dependencies": {
+        "required": [
+          "red4ext",
+          "redscript"
+        ],
+        "optional": [],
+        "recommended": []
+      },
+      "conflicts": []
+    },
+    {
+      "key": "native-settings-ui",
+      "name": "Native Settings UI",
+      "nexus_mod_id": 3518,
+      "file_id": 167644,
+      "version": "1.97",
+      "role": "core",
+      "default_enabled": true,
+      "group": "core",
+      "dependencies": {
+        "required": [
+          "redscript"
+        ],
+        "optional": [],
+        "recommended": []
+      },
+      "conflicts": []
+    },
+    {
+      "key": "mod-settings",
+      "name": "Mod Settings",
+      "nexus_mod_id": 4885,
+      "file_id": 185709,
+      "version": "0.2.38",
+      "role": "core",
+      "default_enabled": true,
+      "group": "core",
+      "dependencies": {
+        "required": [
+          "red4ext",
+          "native-settings-ui"
+        ],
+        "optional": [],
+        "recommended": []
+      },
+      "conflicts": []
+    },
+    {
+      "key": "virtual-atelier",
+      "name": "Virtual Atelier",
+      "nexus_mod_id": 2987,
+      "file_id": 168466,
+      "version": "1.6.4",
+      "role": "default",
+      "default_enabled": true,
+      "group": "stores",
+      "dependencies": {
+        "required": [
+          "archivexl",
+          "redscript"
+        ],
+        "optional": [],
+        "recommended": []
+      },
+      "conflicts": []
+    },
+    {
+      "key": "equipment-ex",
+      "name": "Equipment-EX",
+      "nexus_mod_id": 6945,
+      "file_id": 183958,
+      "version": "1.3.3",
+      "role": "default",
+      "default_enabled": true,
+      "group": "appearance",
+      "dependencies": {
+        "required": [
+          "archivexl",
+          "redscript",
+          "tweakxl"
+        ],
+        "optional": [],
+        "recommended": []
+      },
+      "conflicts": []
+    }
+  ],
+  "playstyles": [
+    {
+      "id": "enhanced",
+      "name": "Enhanced",
+      "provider": "",
+      "enabled_groups": [
+        "core",
+        "appearance",
+        "stores"
+      ],
+      "enabled_mods": []
+    },
+    {
+      "id": "open77",
+      "name": "OPEN//77",
+      "provider": "open77",
+      "enabled_groups": [
+        "core"
+      ],
+      "enabled_mods": []
+    },
+    {
+      "id": "nightcoop",
+      "name": "NightCoop",
+      "provider": "nightcoop",
+      "enabled_groups": [
+        "core"
+      ],
+      "enabled_mods": []
+    },
+    {
+      "id": "cybermp",
+      "name": "CyberMP",
+      "provider": "cybermp",
+      "enabled_groups": [
+        "core"
+      ],
+      "enabled_mods": []
+    }
+  ]
+}

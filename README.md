@@ -1,0 +1,200 @@
+# Cyber Nexus
+
+A native Linux (C + GTK3) client for a curated Cyberpunk 2077 mod pack, with
+Steam/Proton detection, game-build tracking, dependency handling, a built-in
+Nexus store, and a playstyle selector for multiplayer providers.
+
+## Status
+
+This is an early but working prototype. It currently:
+
+- Detects the Steam library and the Cyberpunk 2077 install (`appmanifest_1091500.acf`)
+- Reads and displays the installed Steam `buildid`
+- Owns its mod library at `~/.local/share/cyber-nexus/mods`
+  (`CYBER_NEXUS_MODS_DIR` overrides it); other managers' folders are never
+  used implicitly. To reuse an existing collection, copy its per-mod folders
+  into this library (or drop archives onto the Files page); the source is
+  never modified.
+- Scans mod folders for `meta.ini` and lists name/author/version/source/size
+- Marks user-supplied personal-overlay folders (default prefix `Sky0_`) separately
+- Loads and validates the pack manifest (`pack/pack.json`): schema, groups,
+  unknown dependencies, and dependency cycles
+- Resolves a playstyle to the required-dependency closure
+- Writes a local overlay manifest (`local-pack.json`) with SHA-256 hashes of
+  the user's own mod folders
+- Uses a built-in “Graphite” theme: layered dark surfaces, an indigo accent,
+  short eased transitions, and slide/fade stack navigation
+- Launches Cyberpunk 2077 through Steam/Proton from a prominent Play button and
+  reports when the game process is running
+- Records a dependency-safe user selection (`selection.json`) with optional
+  group and per-mod toggles, and offers “disable dependents too”
+- Builds a deployment plan from the enabled mods and the scanned folders
+- Deploys with a journaled hardlink staging area, verifies hashes, and
+  undeploys only files it created
+- Merges the local overlay into the public pack for display and deployment
+- Installs mod archives safely (zip/7z/rar/tar), rejecting traversal, links,
+  and device nodes, with FOMOD defaults and `meta.ini` metadata
+- Browses the Nexus catalogue anonymously in the Store page (search, sort,
+  popular/new/trending), marks installed mods, and uninstalls only folders
+  whose `meta.ini` reports the matching Nexus mod id
+- Installs the newest main file from a Nexus mod in one click for Premium
+  accounts (direct CDN download with resume), and uses the browser `nxm://`
+  handoff for free accounts
+- Signs in to Nexus with OAuth 2.0 + PKCE, stores tokens in libsecret, and
+  downloads files with HTTP Range resume
+- Checks the installed build against Steam's public build, pinned mod versions
+  on Nexus, the curated pack source, and GitHub releases for Cyber Nexus itself
+- Shows a pack-first UI: branded sidebar navigation, a Play hero, dashboard
+  status tiles, a Mods page with per-mod on-disk status and a Nexus right-click
+  menu, a searchable Files page with drag-and-drop archive import, playstyle
+  switching, provider cards with connect links, and update panels
+
+Not implemented yet: full provider launch/install flows (the adapters, detection,
+and connect links exist), server browsing, and the final packaging pass.
+
+## Tests
+
+```sh
+meson test -C build
+```
+
+`unit-tests` covers the pack loader/validator, dependency resolution,
+provider table, overlay hashing, selection persistence, version compare, and
+pack-mod to folder matching. `ui-smoke` builds the real window, asserts that
+its widget tree is mapped (catching the GTK3 “presented but empty” class of
+bug), and can render a page to a PNG for visual inspection:
+
+```sh
+CN_SMOKE_PAGE=store CN_SMOKE_IMAGE=/tmp/ui.png ./build/ui-smoke
+```
+
+## Build
+
+```sh
+meson setup build
+meson compile -C build
+./build/cyber-nexus
+```
+
+Dependencies: `gtk+-3.0`, `glib-2.0`, `gio-2.0`, `json-glib-1.0`, and Meson/Ninja.
+`libsoup-3.0`, `libarchive`, `sqlite3`, and `libsecret` are detected at
+configure time; with libsoup and libarchive present, Nexus downloads and
+archive installs are enabled.
+
+## Install
+
+```sh
+meson setup build --prefix=/usr
+meson compile -C build
+sudo meson install -C build
+sudo update-desktop-database /usr/share/applications
+```
+
+The desktop entry registers the `nxm://` scheme so Nexus Mods “Mod manager
+download” buttons and the OAuth callback reach Cyber Nexus. The installed pack
+manifest lives at `/usr/share/cyber-nexus/pack.json`; a user copy in
+`~/.local/share/cyber-nexus/pack.json` takes precedence.
+
+## Updates
+
+Settings stores a GitHub `owner/name` repository (default from the Meson
+`github_repo` option). The **Updates** page can then:
+
+- check the latest GitHub release and open its download page
+- fetch `pack.json` from
+  `https://github.com/<repo>/releases/latest/download/pack.json`
+- check pinned Nexus mod versions
+
+Tagging a release (`git tag v0.2.0 && git push --tags`) runs
+`.github/workflows/release.yml`, which builds the app, runs the test suite under
+Xvfb, and publishes a source archive plus `pack.json` as release assets. Adding
+a mod to `pack/pack.json` and publishing a new release is enough for installed
+copies to see the pack update. Pushes to `main` and pull requests run
+`.github/workflows/ci.yml`, which performs the same build and test pass.
+
+## Command line
+
+The GUI is the default. These commands are available for development and
+scripting:
+
+```sh
+./build/cyber-nexus --dump
+./build/cyber-nexus --validate-pack [file]
+./build/cyber-nexus --resolve <playstyle> [--pack <file>]
+./build/cyber-nexus --overlay [file] [--no-hash]
+./build/cyber-nexus --deploy [--dry-run] [--playstyle <id>]
+./build/cyber-nexus --switch <playstyle>
+./build/cyber-nexus --verify
+./build/cyber-nexus --undeploy
+./build/cyber-nexus --check-updates
+./build/cyber-nexus --download <url> --dest <file>
+./build/cyber-nexus --install-archive <file> [--name <folder>]
+./build/cyber-nexus --oauth-url [--open]
+./build/cyber-nexus --whoami
+```
+
+| Command | Purpose |
+|---|---|
+| `--dump` | Print Steam, game, mods, and pack status |
+| `--validate-pack [file]` | Validate a manifest; exits non-zero on errors |
+| `--resolve <playstyle>` | Print the enabled mod closure for a playstyle |
+| `--overlay [file]` | Write `local-pack.json` from personal mods (hashes by default) |
+| `--deploy` | Build and apply a hardlink deployment for the active selection |
+| `--switch <id>` | Undeploy, then apply another playstyle cleanly and save it |
+| `--verify` | Compare deployed files against the journal |
+| `--undeploy` | Remove journalled files only |
+| `--check-updates` | Compare installed/public builds and pack tested builds |
+| `--download` | Resumable download to a destination file |
+| `--install-archive` | Extract and install a mod archive into the mods folder |
+
+`--overlay` defaults to `~/.local/share/cyber-nexus/local-pack.json`. The file is
+local-only: it is never uploaded, committed, or sent to a pack server.
+
+## Configuration
+
+Environment variables:
+
+| Variable | Purpose |
+|---|---|
+| `CYBER_NEXUS_MODS_DIR` | Explicit mod library path (default `~/.local/share/cyber-nexus/mods`) |
+| `CYBER_NEXUS_LOCAL_PREFIXES` | Comma-separated folder prefixes treated as a personal overlay (default `Sky0_`) |
+| `CYBER_NEXUS_PACK_FILE` | Explicit pack manifest path |
+| `CYBER_NEXUS_STYLE_FILE` | Explicit stylesheet path (development) |
+| `STEAM_ROOT` | Override Steam root detection |
+
+Settings (`~/.config/cyber-nexus/settings.ini`) hold the Nexus OAuth client id,
+the optional API key, the pack source URL, and the GitHub update repository.
+Nexus tokens are stored in the system keyring when available.
+
+## Layout
+
+```
+meson.build
+meson_options.txt
+config.h.in
+pack/
+  pack.json     curated pack manifest
+src/
+  main.c        entry point, CLI commands, GUI launch
+  cn-app.c      GtkApplication
+  cn-window.c   window, sidebar, pages, store UI
+  cn-steam.c    Steam library/appmanifest detection, game launch
+  cn-mods.c     mod library scan + meta.ini parsing
+  cn-pack.c     manifest parsing, validation, lookup
+  cn-deps.c     playstyle resolution + dependent checks
+  cn-overlay.c  local overlay manifest generation + hashing
+  cn-nexus.c    OAuth, v1 API, v2 GraphQL catalogue
+  cn-store.c    Nexus store search, install, uninstall
+  cn-download.c resumable HTTP downloads
+  cn-archive.c  safe archive extraction and mod install
+  cn-updates.c  Steam, Nexus, pack, and GitHub release checks
+  cn-settings.c settings file
+  cn-theme.c    Graphite stylesheet loading
+  cn-util.c     INI parsing, directory size, SHA-256
+data/
+  style.css
+  *.desktop, *.metainfo.xml, *.svg
+.github/workflows/release.yml
+.github/workflows/ci.yml
+PLAN.md         full architecture and roadmap
+```

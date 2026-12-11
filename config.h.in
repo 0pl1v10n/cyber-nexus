@@ -1,0 +1,10 @@
+#pragma once
+
+#define CN_VERSION "@VERSION@"
+#define CN_DATADIR "@DATADIR@"
+#define CN_GITHUB_REPO "@GITHUB_REPO@"
+
+#mesondefine HAVE_LIBSOUP
+#mesondefine HAVE_LIBARCHIVE
+#mesondefine HAVE_SQLITE
+#mesondefine HAVE_LIBSECRET
