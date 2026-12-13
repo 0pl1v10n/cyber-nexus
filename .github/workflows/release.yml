@@ -264,9 +264,72 @@ jobs:
         with:
           path: artifacts
 
-      - name: Publish release
+      - name: Write release notes
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          cat > release-notes.md <<EOF
+          Cyber Nexus $VERSION — Linux release.
+
+          Native GTK3 manager for the curated Cyberpunk 2077 pack, with
+          Steam/Proton launch, a Nexus store, a journaled mod deployment, and
+          update checks. Windows support is not part of this release.
+
+          ## Install
+
+          ### Debian / Ubuntu
+
+          \`\`\`sh
+          sudo apt install ./cyber-nexus_${VERSION}_amd64.deb
+          \`\`\`
+
+          ### Fedora
+
+          \`\`\`sh
+          sudo dnf install ./cyber-nexus-*.rpm
+          \`\`\`
+
+          ### Arch Linux
+
+          Download \`PKGBUILD\` into an empty directory and run:
+
+          \`\`\`sh
+          makepkg -si
+          \`\`\`
+
+          The PKGBUILD downloads the attached source archive and verifies its
+          SHA-256 checksum.
+
+          ### NixOS / Nix
+
+          \`\`\`sh
+          nix run github:$GITHUB_REPOSITORY
+          \`\`\`
+
+          Or add the flake input and enable \`programs.cyber-nexus.enable\`.
+
+          ### Generic tarball
+
+          \`\`\`sh
+          sudo tar -C / -xzf cyber-nexus-$VERSION-linux-x86_64.tar.gz
+          sudo update-desktop-database /usr/share/applications
+          \`\`\`
+
+          ## Assets
+
+          - \`cyber-nexus_${VERSION}_amd64.deb\` — Debian/Ubuntu package
+          - \`cyber-nexus-*.rpm\` — Fedora package
+          - \`cyber-nexus-*-x86_64.pkg.tar.zst\` plus \`PKGBUILD\`/\`SRCINFO\` — Arch package
+          - \`cyber-nexus-$VERSION-nix-src.tar.gz\` plus the repository flake — Nix/NixOS
+          - \`cyber-nexus-$VERSION-linux-x86_64.tar.gz\` — generic install tree
+          - \`cyber-nexus-$VERSION-source.tar.gz\` — source archive
+          - \`pack.json\` — curated pack used by the Updates page
+          - \`SHA256SUMS\` — checksums for every asset above
+
+          **Full Changelog**: https://github.com/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME
+          EOF
+
+      - name: Publish release
+        run: |
           mapfile -t files < <(find artifacts -type f)
           # The update checker reads the asset named pack.json.
           files+=("pack/pack.json")
@@ -281,9 +344,12 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" \
               "${files[@]}" --clobber
+            gh release edit "$GITHUB_REF_NAME" \
+              --notes-file release-notes.md
           else
+            VERSION="${GITHUB_REF_NAME#v}"
             gh release create "$GITHUB_REF_NAME" \
               "${files[@]}" \
               --title "Cyber Nexus $VERSION" \
-              --generate-notes
+              --notes-file release-notes.md
           fi
