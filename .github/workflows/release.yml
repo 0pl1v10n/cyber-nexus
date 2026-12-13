@@ -125,6 +125,9 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      - name: Mark the workspace safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Install build dependencies
         run: |
           dnf install -y \
