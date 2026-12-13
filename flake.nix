@@ -28,6 +28,7 @@
           libarchive
           libsecret
           sqlite
+          hicolor-icon-theme
         ];
 
         mesonFlags = [

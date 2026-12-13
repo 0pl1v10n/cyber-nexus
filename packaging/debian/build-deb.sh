@@ -36,7 +36,7 @@ INSTALLED_SIZE=$(du -sk "$PKGROOT/usr" | cut -f1)
 
 # The t64 alternatives cover the Ubuntu 24.04+ ABI transition. Debian and
 # older Ubuntu releases use the first name in each alternative.
-DEPENDS="libc6, \
+DEPENDS="libc6 (>= 2.34), \
 libgtk-3-0 | libgtk-3-0t64, \
 libglib2.0-0 | libglib2.0-0t64, \
 libjson-glib-1.0-0 | libjson-glib-1.0-0t64, \
