@@ -258,6 +258,10 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
+        with:
+          # The release notes are generated from the commits since the
+          # previous tag, so the job needs the full history and tags.
+          fetch-depth: 0
 
       - name: Download artifacts
         uses: actions/download-artifact@v4
@@ -267,12 +271,33 @@ jobs:
       - name: Write release notes
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 \
+            "${GITHUB_REF_NAME}^" 2>/dev/null || true)
+
+          if [ -n "$PREVIOUS_TAG" ]; then
+            CHANGELOG_URL="https://github.com/$GITHUB_REPOSITORY/compare/$PREVIOUS_TAG...$GITHUB_REF_NAME"
+            CHANGELOG=$(git log --no-merges --pretty=format:'- %s' \
+              "$PREVIOUS_TAG..$GITHUB_REF_NAME")
+          else
+            CHANGELOG_URL="https://github.com/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME"
+            CHANGELOG=$(git log --no-merges --pretty=format:'- %s' \
+              "$GITHUB_REF_NAME")
+          fi
+
+          if [ -z "$CHANGELOG" ]; then
+            CHANGELOG="- Maintenance release."
+          fi
+
           cat > release-notes.md <<EOF
           Cyber Nexus $VERSION — Linux release.
 
           Native GTK3 manager for the curated Cyberpunk 2077 pack, with
           Steam/Proton launch, a Nexus store, a journaled mod deployment, and
           update checks. Windows support is not part of this release.
+
+          ## What's changed
+
+          $CHANGELOG
 
           ## Install
 
@@ -325,7 +350,7 @@ jobs:
           - \`pack.json\` — curated pack used by the Updates page
           - \`SHA256SUMS\` — checksums for every asset above
 
-          **Full Changelog**: https://github.com/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME
+          **Full Changelog**: $CHANGELOG_URL
           EOF
 
       - name: Publish release
