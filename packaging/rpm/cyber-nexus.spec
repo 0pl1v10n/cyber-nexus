@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           cyber-nexus
-Version:        0.1.0
+Version:        0.1.1
 Release:        1%{?dist}
 Summary:        Curated Cyberpunk 2077 mod pack manager
 License:        GPL-3.0-or-later
@@ -50,5 +50,9 @@ Premium accounts can install directly.
 %{_datadir}/icons/hicolor/scalable/apps/io.github._0pl1v10n.CyberNexus.svg
 
 %changelog
+* Sun Dec 13 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.1.1-1
+- Check for Cyber Nexus updates automatically at startup and show a reminder.
+- Generate release notes with the changes since the previous tag.
+
 * Sun Dec 13 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.1.0-1
 - Initial package.

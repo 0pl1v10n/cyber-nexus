@@ -130,10 +130,7 @@ cn_app_shutdown (GApplication *application)
 static void
 cn_app_init (CnApp *self)
 {
-  g_object_set (self,
-                "application-id", "io.github._0pl1v10n.CyberNexus",
-                "flags", G_APPLICATION_HANDLES_COMMAND_LINE,
-                NULL);
+  (void) self;
 }
 
 static void
@@ -150,5 +147,8 @@ cn_app_class_init (CnAppClass *klass)
 CnApp *
 cn_app_new (void)
 {
-  return g_object_new (CN_TYPE_APP, NULL);
+  return g_object_new (CN_TYPE_APP,
+                       "application-id", "io.github._0pl1v10n.CyberNexus",
+                       "flags", G_APPLICATION_HANDLES_COMMAND_LINE,
+                       NULL);
 }

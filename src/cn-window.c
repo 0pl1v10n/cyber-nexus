@@ -139,7 +139,11 @@ struct _CnWindow
   GtkWidget *btn_check_mods;
   GtkWidget *btn_check_app;
   GtkWidget *btn_open_release;
+  GtkWidget *app_update_bar;
+  GtkWidget *lbl_app_update_bar;
   gchar *app_release_url;
+  gboolean app_check_running;
+  guint app_check_timeout;
 
   /* Account/settings */
   GtkWidget *lbl_account;
@@ -1652,6 +1656,7 @@ typedef struct
 {
   gchar *repo;
   gchar *version;
+  gboolean automatic;
 } AppCheckRequest;
 
 typedef struct
@@ -1659,6 +1664,9 @@ typedef struct
   gchar *message;
   gchar *page_url;
   gchar *error;
+  gchar *version;
+  gboolean newer;
+  gboolean automatic;
 } AppCheckResult;
 
 static void
@@ -1681,6 +1689,7 @@ app_check_result_free (AppCheckResult *result)
   g_free (result->message);
   g_free (result->page_url);
   g_free (result->error);
+  g_free (result->version);
   g_free (result);
 }
 
@@ -1700,6 +1709,8 @@ app_check_worker (GTask *task,
                                                         &error);
   AppCheckResult *result = g_new0 (AppCheckResult, 1);
 
+  result->automatic = request->automatic;
+
   if (release == NULL)
     {
       result->error = g_strdup (error != NULL ? error->message
@@ -1708,6 +1719,8 @@ app_check_worker (GTask *task,
   else
     {
       result->page_url = g_strdup (release->page_url);
+      result->version = g_strdup (release->version);
+      result->newer = release->newer;
 
       if (release->newer)
         result->message = g_strdup_printf (
@@ -1728,6 +1741,42 @@ app_check_worker (GTask *task,
   g_task_return_pointer (task, result, (GDestroyNotify) app_check_result_free);
 }
 
+static void on_open_release_clicked (GtkButton *button, CnWindow *self);
+
+static void
+show_app_update_reminder (CnWindow *self, const gchar *version)
+{
+  if (self->app_update_bar != NULL && self->lbl_app_update_bar != NULL)
+    {
+      gchar *text = g_strdup_printf (
+        "Cyber Nexus %s is available. You are running %s.",
+        version, CN_VERSION);
+      gtk_label_set_text (GTK_LABEL (self->lbl_app_update_bar), text);
+      gtk_widget_show_all (self->app_update_bar);
+      g_free (text);
+    }
+
+  GApplication *application = G_APPLICATION (
+    gtk_window_get_application (GTK_WINDOW (self)));
+
+  if (application != NULL)
+    {
+      gchar *title = g_strdup_printf ("Cyber Nexus %s is available", version);
+      gchar *body = g_strdup_printf (
+        "You are running %s. Open the Updates page to see what changed and "
+        "download the new release.", CN_VERSION);
+      GNotification *notification = g_notification_new (title);
+
+      g_notification_set_body (notification, body);
+      g_notification_set_priority (notification, G_NOTIFICATION_PRIORITY_NORMAL);
+      g_application_send_notification (application, "app-update-available",
+                                       notification);
+      g_object_unref (notification);
+      g_free (body);
+      g_free (title);
+    }
+}
+
 static void
 on_app_check_finished (GObject *source, GAsyncResult *result,
                        gpointer user_data)
@@ -1738,15 +1787,22 @@ on_app_check_finished (GObject *source, GAsyncResult *result,
   GError *error = NULL;
   AppCheckResult *checked = g_task_propagate_pointer (G_TASK (result), &error);
 
+  self->app_check_running = FALSE;
   gtk_widget_set_sensitive (self->btn_check_app, TRUE);
 
   if (checked == NULL || checked->error != NULL)
     {
-      gtk_label_set_text (GTK_LABEL (self->lbl_app_update),
-                          checked != NULL && checked->error != NULL
-                            ? checked->error
-                            : (error != NULL ? error->message
-                                             : "Update check failed"));
+      if (checked != NULL && checked->automatic)
+        gtk_label_set_text (GTK_LABEL (self->lbl_app_update),
+                            "Could not check for a Cyber Nexus update. Use "
+                            "Check app update to try again.");
+      else
+        gtk_label_set_text (GTK_LABEL (self->lbl_app_update),
+                            checked != NULL && checked->error != NULL
+                              ? checked->error
+                              : (error != NULL ? error->message
+                                               : "Update check failed"));
+
       gtk_widget_set_sensitive (self->btn_open_release, FALSE);
     }
   else
@@ -1757,6 +1813,9 @@ on_app_check_finished (GObject *source, GAsyncResult *result,
       gtk_widget_set_sensitive (self->btn_open_release,
                                 self->app_release_url != NULL &&
                                 *self->app_release_url != '\0');
+
+      if (checked->automatic && checked->newer && checked->version != NULL)
+        show_app_update_reminder (self, checked->version);
     }
 
   app_check_result_free (checked);
@@ -1764,9 +1823,10 @@ on_app_check_finished (GObject *source, GAsyncResult *result,
 }
 
 static void
-on_check_app_clicked (GtkButton *button, CnWindow *self)
+start_app_check (CnWindow *self, gboolean automatic)
 {
-  (void) button;
+  if (self->app_check_running)
+    return;
 
   CnSettings *settings = cn_settings_load ();
   const gchar *repo = settings->github_repo != NULL &&
@@ -1776,8 +1836,10 @@ on_check_app_clicked (GtkButton *button, CnWindow *self)
   AppCheckRequest *request = g_new0 (AppCheckRequest, 1);
   request->repo = g_strdup (repo);
   request->version = g_strdup (CN_VERSION);
+  request->automatic = automatic;
   cn_settings_free (settings);
 
+  self->app_check_running = TRUE;
   gtk_widget_set_sensitive (self->btn_check_app, FALSE);
   gtk_widget_set_sensitive (self->btn_open_release, FALSE);
   gtk_label_set_text (GTK_LABEL (self->lbl_app_update),
@@ -1788,6 +1850,36 @@ on_check_app_clicked (GtkButton *button, CnWindow *self)
                         (GDestroyNotify) app_check_request_free);
   g_task_run_in_thread (task, app_check_worker);
   g_object_unref (task);
+}
+
+static gboolean
+auto_app_check (gpointer user_data)
+{
+  CnWindow *self = user_data;
+
+  self->app_check_timeout = 0;
+
+  if (g_getenv ("CYBER_NEXUS_NO_UPDATE_CHECK") == NULL)
+    start_app_check (self, TRUE);
+
+  return G_SOURCE_REMOVE;
+}
+
+static void
+on_check_app_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+
+  start_app_check (self, FALSE);
+}
+
+static void
+on_app_update_bar_response (GtkInfoBar *bar, gint response, CnWindow *self)
+{
+  if (response == GTK_RESPONSE_ACCEPT)
+    on_open_release_clicked (NULL, self);
+
+  gtk_widget_hide (GTK_WIDGET (bar));
 }
 
 static void
@@ -4677,6 +4769,34 @@ build_profiles (CnWindow *self)
 /* ------------------------------------------------------------------------- */
 
 static GtkWidget *
+build_app_update_bar (CnWindow *self)
+{
+  GtkWidget *bar = gtk_info_bar_new ();
+
+  gtk_info_bar_set_message_type (GTK_INFO_BAR (bar), GTK_MESSAGE_INFO);
+  gtk_info_bar_set_show_close_button (GTK_INFO_BAR (bar), TRUE);
+  gtk_widget_set_no_show_all (bar, TRUE);
+  gtk_style_context_add_class (gtk_widget_get_style_context (bar),
+                               "cn-update-bar");
+
+  self->lbl_app_update_bar = gtk_label_new (NULL);
+  gtk_label_set_xalign (GTK_LABEL (self->lbl_app_update_bar), 0.0f);
+  gtk_label_set_line_wrap (GTK_LABEL (self->lbl_app_update_bar), TRUE);
+  gtk_label_set_selectable (GTK_LABEL (self->lbl_app_update_bar), TRUE);
+  gtk_box_pack_start (GTK_BOX (gtk_info_bar_get_content_area (
+                                 GTK_INFO_BAR (bar))),
+                      self->lbl_app_update_bar, TRUE, TRUE, 0);
+
+  gtk_info_bar_add_button (GTK_INFO_BAR (bar), "View release",
+                           GTK_RESPONSE_ACCEPT);
+  g_signal_connect (bar, "response",
+                    G_CALLBACK (on_app_update_bar_response), self);
+
+  self->app_update_bar = bar;
+  return bar;
+}
+
+static GtkWidget *
 build_updates (CnWindow *self)
 {
   GtkWidget *box = make_page_box ();
@@ -5352,7 +5472,8 @@ refresh_data (CnWindow *self)
             previous != NULL ? previous : "unknown", self->game->build_id);
           gtk_label_set_text (GTK_LABEL (self->lbl_compat), warning);
 
-          GApplication *application = g_application_get_default ();
+          GApplication *application = G_APPLICATION (
+            gtk_window_get_application (GTK_WINDOW (self)));
 
           if (application != NULL)
             {
@@ -5509,6 +5630,12 @@ cn_window_dispose (GObject *object)
     {
       g_source_remove (self->play_launch_timer);
       self->play_launch_timer = 0;
+    }
+
+  if (self->app_check_timeout != 0)
+    {
+      g_source_remove (self->app_check_timeout);
+      self->app_check_timeout = 0;
     }
 
   g_clear_object (&self->files_store);
@@ -5734,9 +5861,14 @@ cn_window_init (CnWindow *self)
                     G_CALLBACK (on_stack_visible_child_changed), self);
 
   GtkWidget *root = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
-  gtk_container_add (GTK_CONTAINER (self), root);
   gtk_box_pack_start (GTK_BOX (root), build_sidebar (self), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (root), self->stack, TRUE, TRUE, 0);
+
+  GtkWidget *shell = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_box_pack_start (GTK_BOX (shell), build_app_update_bar (self), FALSE,
+                      FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (shell), root, TRUE, TRUE, 0);
+  gtk_container_add (GTK_CONTAINER (self), shell);
 
   gtk_stack_add_titled (GTK_STACK (self->stack),
                         make_page_scroll (build_dashboard (self)),
@@ -5769,6 +5901,10 @@ cn_window_init (CnWindow *self)
   /* GTK3 does not show children automatically; without this the window is
    * presented but empty. */
   gtk_widget_show_all (GTK_WIDGET (self));
+
+  /* Check the release channel shortly after the window settles. The check is
+   * silent when offline and only surfaces a banner when a newer build exists. */
+  self->app_check_timeout = g_timeout_add_seconds (3, auto_app_check, self);
 }
 
 GtkWidget *

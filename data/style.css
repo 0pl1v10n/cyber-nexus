@@ -168,6 +168,15 @@ headerbar .title {
   color: @cn_fg;
 }
 
+.cn-update-bar {
+  background-color: alpha(@cn_accent, 0.10);
+  border-bottom: 1px solid @cn_border;
+}
+
+.cn-update-bar label {
+  color: @cn_fg;
+}
+
 .cn-row-title {
   font-size: 14px;
   font-weight: 600;

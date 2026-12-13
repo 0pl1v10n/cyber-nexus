@@ -43,7 +43,9 @@ This is an early but working prototype. It currently:
 - Signs in to Nexus with OAuth 2.0 + PKCE, stores tokens in libsecret, and
   downloads files with HTTP Range resume
 - Checks the installed build against Steam's public build, pinned mod versions
-  on Nexus, the curated pack source, and GitHub releases for Cyber Nexus itself
+  on Nexus, the curated pack source, and GitHub releases for Cyber Nexus
+  itself, with an automatic app-update check at startup and a reminder when a
+  newer release exists
 - Shows a pack-first UI: branded sidebar navigation, a Play hero, dashboard
   status tiles, a Mods page with per-mod on-disk status and a Nexus right-click
   menu, a searchable Files page with drag-and-drop archive import, playstyle

@@ -1,7 +1,7 @@
 # Maintainer: 0pl1v10n <0pl1v10n@users.noreply.github.com>
 
 pkgname=cyber-nexus
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Curated Cyberpunk 2077 mod pack manager'
 arch=('x86_64')
