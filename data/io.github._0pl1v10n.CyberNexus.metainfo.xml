@@ -5,6 +5,10 @@
   <project_license>GPL-3.0-or-later</project_license>
   <name>Cyber Nexus</name>
   <summary>Curated Cyberpunk 2077 mod pack manager</summary>
+  <developer id="io.github._0pl1v10n">
+    <name>0pl1v10n</name>
+  </developer>
+  <url type="homepage">https://github.com/0pl1v10n/cyber-nexus</url>
   <description>
     <p>
       Cyber Nexus installs and manages a curated Cyberpunk 2077 mod pack on

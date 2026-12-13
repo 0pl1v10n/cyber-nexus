@@ -8,8 +8,42 @@ on:
 permissions:
   contents: write
 
+env:
+  GH_TOKEN: ${{ github.token }}
+
 jobs:
-  release:
+  source:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Verify the tag matches meson.build
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          PROJECT_VERSION=$(sed -n "s/^  version: '\([^']*\)',/\1/p" \
+            meson.build | head -n1)
+          if [ "$PROJECT_VERSION" != "$VERSION" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match meson.build ${PROJECT_VERSION}" >&2
+            exit 1
+          fi
+
+      - name: Create source archive
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          git archive --format=tar.gz \
+            --prefix="cyber-nexus-$VERSION/" \
+            -o "dist/cyber-nexus-$VERSION-source.tar.gz" HEAD
+
+      - name: Upload source archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: source
+          path: dist
+
+  tarball:
     runs-on: ubuntu-24.04
 
     steps:
@@ -22,7 +56,7 @@ jobs:
           sudo apt-get install -y \
             meson ninja-build xvfb \
             libgtk-3-dev libglib2.0-dev libjson-glib-dev \
-            libsoup-3.0-dev libarchive-dev libsecret-1-dev
+            libsoup-3.0-dev libarchive-dev libsecret-1-dev libsqlite3-dev
 
       - name: Configure
         run: |
@@ -37,15 +71,214 @@ jobs:
 
       - name: Stage the install tree
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
           DESTDIR="$PWD/pkg" meson install -C build
-          tar -C pkg -czf "cyber-nexus-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" .
+          mkdir -p dist
+          tar -C pkg -czf \
+            "dist/cyber-nexus-$VERSION-linux-x86_64.tar.gz" .
+
+      - name: Upload staged tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: tarball
+          path: dist
+
+  deb:
+    # Ubuntu 22.04 keeps the binary compatible with Debian 12/13 and
+    # Ubuntu 22.04/24.04 while still providing libsoup3 and GTK3.
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+
+    steps:
+      - name: Install git for checkout
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          apt-get install -y --no-install-recommends \
+            build-essential meson ninja-build pkg-config dpkg-dev \
+            libgtk-3-dev libglib2.0-dev libjson-glib-dev \
+            libsoup-3.0-dev libarchive-dev libsecret-1-dev libsqlite3-dev
+
+      - name: Build Debian package
+        run: VERSION="${GITHUB_REF_NAME#v}" packaging/debian/build-deb.sh
+
+      - name: Upload Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist
+
+  rpm:
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+
+    steps:
+      - name: Install git for checkout
+        run: dnf install -y git tar gzip
+
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          dnf install -y \
+            meson ninja-build gcc pkgconf-pkg-config rpm-build patch \
+            gtk3-devel glib2-devel json-glib-devel libsoup3-devel \
+            libarchive-devel libsecret-devel sqlite-devel
+
+      - name: Build RPM package
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -i "s/^Version:.*/Version:        $VERSION/" \
+            packaging/rpm/cyber-nexus.spec
+          git archive --format=tar.gz \
+            --prefix="cyber-nexus-$VERSION/" \
+            -o "/tmp/cyber-nexus-$VERSION.tar.gz" HEAD
+          mkdir -p dist .rpmbuild/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+          rpmbuild -bb packaging/rpm/cyber-nexus.spec \
+            --define "_topdir $PWD/.rpmbuild" \
+            --define "_sourcedir /tmp" \
+            --define "_rpmdir $PWD/dist"
+          find dist -mindepth 2 -type f -name '*.rpm' -exec mv -t dist {} +
+          find dist -mindepth 1 -type d -empty -delete
+
+      - name: Upload RPM package
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpm
+          path: dist
+
+  arch:
+    needs: source
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+
+    steps:
+      - name: Install git for checkout
+        run: pacman -Sy --noconfirm --needed git
+
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel meson ninja curl \
+            gtk3 glib2 json-glib libsoup3 libarchive libsecret sqlite
+          useradd -m builder
+
+      - name: Download the source archive
+        uses: actions/download-artifact@v4
+        with:
+          name: source
+          path: source-dist
+
+      - name: Prepare the PKGBUILD
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          SOURCE_TAR="source-dist/cyber-nexus-$VERSION-source.tar.gz"
+          SHA256=$(sha256sum "$SOURCE_TAR" | cut -d' ' -f1)
+          sed -i "s/^pkgver=.*/pkgver=$VERSION/" packaging/arch/PKGBUILD
+          sed -i "s/^sha256sums=.*/sha256sums=('$SHA256')/" \
+            packaging/arch/PKGBUILD
+          cp "$SOURCE_TAR" "packaging/arch/cyber-nexus-$VERSION-source.tar.gz"
+          chown -R builder:builder packaging/arch
+
+      - name: Build Arch package
+        run: |
+          su builder -c 'cd packaging/arch && makepkg --noconfirm'
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          find packaging/arch -maxdepth 1 -name '*.pkg.tar.*' -exec mv {} dist/ \;
+          cp packaging/arch/PKGBUILD dist/PKGBUILD
+          su builder -c 'cd packaging/arch && makepkg --printsrcinfo' \
+            > "dist/cyber-nexus-$VERSION.SRCINFO"
+
+      - name: Upload Arch package
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: dist
+
+  nix:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build the flake
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -i "s/version = \"0.1.0\";/version = \"$VERSION\";/" flake.nix
+          nix build .#default --print-build-logs
+
+      - name: Package the flake source
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          tar --exclude='./.git' \
+              --exclude='./build' \
+              --exclude='./dist' \
+              --exclude='./result' \
+              --exclude='./pkg' \
+              -czf "dist/cyber-nexus-$VERSION-nix-src.tar.gz" .
+
+      - name: Upload Nix source
+        uses: actions/upload-artifact@v4
+        with:
+          name: nix
+          path: dist
+
+  release:
+    needs:
+      - source
+      - tarball
+      - deb
+      - rpm
+      - arch
+      - nix
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
 
       - name: Publish release
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" \
-            "cyber-nexus-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" \
-            pack/pack.json \
-            --title "Cyber Nexus ${GITHUB_REF_NAME#v}" \
-            --generate-notes
+          VERSION="${GITHUB_REF_NAME#v}"
+          mapfile -t files < <(find artifacts -type f)
+          # The update checker reads the asset named pack.json.
+          files+=("pack/pack.json")
+
+          for file in "${files[@]}"; do
+            sha256sum "$file"
+          done | sed 's|  artifacts/[^/]*/|  |' > SHA256SUMS
+          files+=("SHA256SUMS")
+
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" \
+              "${files[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              "${files[@]}" \
+              --title "Cyber Nexus $VERSION" \
+              --generate-notes
+          fi

@@ -550,7 +550,7 @@ Large lists use `GtkTreeView`/virtual models; never render thousands of widgets.
 | 8 | Update lifecycle + compatibility UX | **partial (game/pack/mod/GitHub checks, update page, dashboard warning)** |
 | 9 | Provider adapters: OPEN//77 → NightCoop → CyberMP | **partial (provider table, detection, connect links, GUI cards)** |
 | 10 | Nexus store, Play launch, owned mod library | **done (browse/search/install/uninstall, Steam launch, running state)** |
-| 11 | Polish, tests, packaging | **partial (unit + UI smoke tests, install rules, release workflow)** |
+| 11 | Polish, tests, packaging | **done (unit + UI smoke tests, install rules, distro packages, release workflow)** |
 
 ---
 
@@ -603,6 +603,13 @@ cyber-nexus/
 ├── config.h.in
 ├── .github/workflows/release.yml
 ├── .github/workflows/ci.yml
+├── packaging/
+│   ├── debian/build-deb.sh
+│   ├── rpm/cyber-nexus.spec
+│   └── arch/PKGBUILD
+├── nix/
+│   └── module.nix
+├── flake.nix
 ├── pack/
 │   └── pack.json
 ├── src/

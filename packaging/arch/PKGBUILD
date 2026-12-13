@@ -1,0 +1,34 @@
+# Maintainer: 0pl1v10n <0pl1v10n@users.noreply.github.com>
+
+pkgname=cyber-nexus
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Curated Cyberpunk 2077 mod pack manager'
+arch=('x86_64')
+url='https://github.com/0pl1v10n/cyber-nexus'
+license=('GPL-3.0-or-later')
+depends=('gtk3' 'glib2' 'json-glib' 'libsoup3' 'libarchive' 'libsecret' 'sqlite')
+makedepends=('meson' 'ninja')
+source=("$pkgname-$pkgver-source.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver-source.tar.gz")
+# The release build fills in the checksum of the attached source archive.
+# Replace SKIP after downloading the matching PKGBUILD from the release.
+sha256sums=('SKIP')
+
+build() {
+  cd "$pkgname-$pkgver"
+  meson setup build \
+    --prefix=/usr \
+    --buildtype=release \
+    -Dgithub_repo=0pl1v10n/cyber-nexus
+  meson compile -C build
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  meson test -C build --print-errorlogs unit-tests
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  DESTDIR="$pkgdir" meson install -C build
+}

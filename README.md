@@ -50,7 +50,7 @@ This is an early but working prototype. It currently:
   switching, provider cards with connect links, and update panels
 
 Not implemented yet: full provider launch/install flows (the adapters, detection,
-and connect links exist), server browsing, and the final packaging pass.
+and connect links exist) and server browsing.
 
 ## Tests
 
@@ -83,17 +83,90 @@ archive installs are enabled.
 
 ## Install
 
+Prebuilt packages are published on the
+[releases page](https://github.com/0pl1v10n/cyber-nexus/releases). Each release
+also attaches `pack.json`, which the Updates page uses as the curated pack
+source.
+
+Every package installs the `nxm://` scheme handler, so Nexus Mods “Mod manager
+download” buttons and the OAuth callback reach Cyber Nexus. The installed pack
+manifest lives at `/usr/share/cyber-nexus/pack.json`; a user copy in
+`~/.local/share/cyber-nexus/pack.json` takes precedence.
+
+### Debian / Ubuntu
+
+```sh
+sudo apt install ./cyber-nexus_*_amd64.deb
+```
+
+The package is built on Ubuntu 22.04 and runs on Debian 12/13 and Ubuntu
+22.04/24.04. The `Depends` line handles the `t64` library transition.
+
+### Fedora
+
+```sh
+sudo dnf install ./cyber-nexus-*.rpm
+```
+
+The RPM is built for the current Fedora release.
+
+### Arch Linux
+
+Download `PKGBUILD` from the release into an empty directory and run:
+
+```sh
+makepkg -si
+```
+
+The release build fills in the source checksum. The PKGBUILD in the repository
+uses `SKIP` until a matching release exists.
+
+### NixOS / Nix
+
+Run without installing:
+
+```sh
+nix run github:0pl1v10n/cyber-nexus
+```
+
+Install into a profile:
+
+```sh
+nix profile install github:0pl1v10n/cyber-nexus
+```
+
+For NixOS, add the flake as an input and enable the module:
+
+```nix
+{
+  inputs.cyber-nexus.url = "github:0pl1v10n/cyber-nexus";
+
+  outputs = { self, nixpkgs, cyber-nexus, ... }: {
+    nixosConfigurations.host = nixpkgs.lib.nixosSystem {
+      modules = [
+        cyber-nexus.nixosModules.default
+        { programs.cyber-nexus.enable = true; }
+      ];
+    };
+  };
+}
+```
+
+### Generic tarball
+
+```sh
+sudo tar -C / -xzf cyber-nexus-*-linux-x86_64.tar.gz
+sudo update-desktop-database /usr/share/applications
+```
+
+### From source
+
 ```sh
 meson setup build --prefix=/usr
 meson compile -C build
 sudo meson install -C build
 sudo update-desktop-database /usr/share/applications
 ```
-
-The desktop entry registers the `nxm://` scheme so Nexus Mods “Mod manager
-download” buttons and the OAuth callback reach Cyber Nexus. The installed pack
-manifest lives at `/usr/share/cyber-nexus/pack.json`; a user copy in
-`~/.local/share/cyber-nexus/pack.json` takes precedence.
 
 ## Updates
 
@@ -106,11 +179,13 @@ Settings stores a GitHub `owner/name` repository (default from the Meson
 - check pinned Nexus mod versions
 
 Tagging a release (`git tag v0.2.0 && git push --tags`) runs
-`.github/workflows/release.yml`, which builds the app, runs the test suite under
-Xvfb, and publishes a source archive plus `pack.json` as release assets. Adding
-a mod to `pack/pack.json` and publishing a new release is enough for installed
-copies to see the pack update. Pushes to `main` and pull requests run
-`.github/workflows/ci.yml`, which performs the same build and test pass.
+`.github/workflows/release.yml`, which builds and tests the app, then publishes
+a `.deb`, an `.rpm`, an Arch package plus `PKGBUILD`/`SRCINFO`, a Nix flake
+source archive, a generic install-tree tarball, a source archive, and
+`pack.json`. Adding a mod to `pack/pack.json` and publishing a new release is
+enough for installed copies to see the pack update. Pushes to `main` and pull
+requests run `.github/workflows/ci.yml`, which performs the same build and test
+pass.
 
 ## Command line
 
@@ -194,6 +269,12 @@ src/
 data/
   style.css
   *.desktop, *.metainfo.xml, *.svg
+packaging/
+  debian/build-deb.sh   .deb builder
+  rpm/cyber-nexus.spec  Fedora/RHEL spec
+  arch/PKGBUILD         Arch package recipe
+nix/module.nix          NixOS module
+flake.nix               Nix package + module output
 .github/workflows/release.yml
 .github/workflows/ci.yml
 PLAN.md         full architecture and roadmap

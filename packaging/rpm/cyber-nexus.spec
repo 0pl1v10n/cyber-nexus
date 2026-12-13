@@ -1,0 +1,52 @@
+Name:           cyber-nexus
+Version:        0.1.0
+Release:        1%{?dist}
+Summary:        Curated Cyberpunk 2077 mod pack manager
+License:        GPL-3.0-or-later
+URL:            https://github.com/0pl1v10n/cyber-nexus
+Source0:        %{name}-%{version}.tar.gz
+
+BuildRequires:  meson
+BuildRequires:  ninja-build
+BuildRequires:  gcc
+BuildRequires:  pkgconfig(glib-2.0)
+BuildRequires:  pkgconfig(gobject-2.0)
+BuildRequires:  pkgconfig(gio-2.0)
+BuildRequires:  pkgconfig(gtk+-3.0)
+BuildRequires:  pkgconfig(json-glib-1.0)
+BuildRequires:  pkgconfig(libsoup-3.0)
+BuildRequires:  pkgconfig(libarchive)
+BuildRequires:  pkgconfig(libsecret-1)
+BuildRequires:  pkgconfig(sqlite3)
+
+Requires:       desktop-file-utils
+Requires:       hicolor-icon-theme
+
+%description
+Cyber Nexus is a native GTK3 manager for a curated Cyberpunk 2077 mod pack.
+It detects Steam/Proton installations, tracks the installed game build,
+validates dependencies, deploys and undeploys mods with a journal, and browses
+the Nexus Mods catalogue. Free Nexus accounts use the browser nxm:// handoff;
+Premium accounts can install directly.
+
+%prep
+%autosetup -n %{name}-%{version}
+
+%build
+%meson -Dgithub_repo=0pl1v10n/cyber-nexus
+%meson_build
+
+%install
+%meson_install
+
+%files
+%license %{_datadir}/licenses/%{name}/LICENSE
+%{_bindir}/%{name}
+%{_datadir}/applications/io.github._0pl1v10n.CyberNexus.desktop
+%{_datadir}/metainfo/io.github._0pl1v10n.CyberNexus.metainfo.xml
+%{_datadir}/cyber-nexus/
+%{_datadir}/icons/hicolor/scalable/apps/io.github._0pl1v10n.CyberNexus.svg
+
+%changelog
+* Sun Dec 13 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.1.0-1
+- Initial package.

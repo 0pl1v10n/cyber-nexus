@@ -59,8 +59,13 @@ normalise_relative (const gchar *path)
   gchar *copy = g_strdup (path);
   g_strdelimit (copy, "\\", '/');
 
-  while (g_str_has_prefix (copy, "./"))
-    memmove (copy, copy + 2, strlen (copy + 2) + 1);
+  const gchar *start = copy;
+
+  while (start[0] == '.' && start[1] == '/')
+    start += 2;
+
+  if (start != copy)
+    memmove (copy, start, strlen (start) + 1);
 
   return copy;
 }
