@@ -117,13 +117,13 @@ test('unit-tests', unit_tests, timeout: 60)
 # ---------------------------------------------------------------------------
 datadir = get_option('datadir')
 
-install_data('data/io.github.laurence.CyberNexus.desktop',
+install_data('data/io.github._0pl1v10n.CyberNexus.desktop',
   install_dir: join_paths(datadir, 'applications'))
-install_data('data/io.github.laurence.CyberNexus.metainfo.xml',
+install_data('data/io.github._0pl1v10n.CyberNexus.metainfo.xml',
   install_dir: join_paths(datadir, 'metainfo'))
 install_data('data/style.css',
   install_dir: join_paths(datadir, 'cyber-nexus'))
-install_data('data/io.github.laurence.CyberNexus.svg',
+install_data('data/io.github._0pl1v10n.CyberNexus.svg',
   install_dir: join_paths(datadir, 'icons', 'hicolor', 'scalable', 'apps'))
 install_data('pack/pack.json',
   install_dir: join_paths(datadir, 'cyber-nexus'))

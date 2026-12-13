@@ -136,7 +136,7 @@ main (int argc, char **argv)
   cn_theme_init ();
 
   GtkApplication *app = gtk_application_new (
-    "io.github.laurence.CyberNexus.UiSmoke", G_APPLICATION_NON_UNIQUE);
+    "io.github._0pl1v10n.CyberNexus.UiSmoke", G_APPLICATION_NON_UNIQUE);
 
   g_signal_connect (app, "activate", G_CALLBACK (on_activate), NULL);
 

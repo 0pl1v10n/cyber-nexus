@@ -272,7 +272,7 @@ cn_nexus_token_path (void)
 
 #ifdef HAVE_LIBSECRET
 static const SecretSchema cn_secret_schema = {
-  .name = "io.github.laurence.CyberNexus.Token",
+  .name = "io.github._0pl1v10n.CyberNexus.Token",
   .flags = SECRET_SCHEMA_NONE,
   .attributes = {
     { "account", SECRET_SCHEMA_ATTRIBUTE_STRING },

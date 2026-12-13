@@ -74,7 +74,7 @@ Target: Cyberpunk 2077 on Steam/Proton, Linux only in v1.
 | Archives | libarchive |
 | Database | SQLite |
 | Secrets | libsecret |
-| App ID | `io.github.laurence.CyberNexus` |
+| App ID | `io.github._0pl1v10n.CyberNexus` |
 | License | GPL-3.0-or-later |
 | Steam app | `1091500` |
 | Nexus domain | `cyberpunk2077` |
@@ -628,7 +628,7 @@ cyber-nexus/
 │   └── cn-util.{c,h}
 └── data/
     ├── style.css
-    ├── io.github.laurence.CyberNexus.desktop
-    ├── io.github.laurence.CyberNexus.metainfo.xml
-    └── io.github.laurence.CyberNexus.svg
+    ├── io.github._0pl1v10n.CyberNexus.desktop
+    ├── io.github._0pl1v10n.CyberNexus.metainfo.xml
+    └── io.github._0pl1v10n.CyberNexus.svg
 ```

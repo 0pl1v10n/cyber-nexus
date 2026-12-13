@@ -131,7 +131,7 @@ static void
 cn_app_init (CnApp *self)
 {
   g_object_set (self,
-                "application-id", "io.github.laurence.CyberNexus",
+                "application-id", "io.github._0pl1v10n.CyberNexus",
                 "flags", G_APPLICATION_HANDLES_COMMAND_LINE,
                 NULL);
 }
