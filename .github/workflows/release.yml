@@ -272,8 +272,10 @@ jobs:
           files+=("pack/pack.json")
 
           for file in "${files[@]}"; do
-            sha256sum "$file"
-          done | sed 's|  artifacts/[^/]*/|  |' > SHA256SUMS
+            printf '%s  %s\n' \
+              "$(sha256sum "$file" | cut -d' ' -f1)" \
+              "$(basename "$file")"
+          done > SHA256SUMS
           files+=("SHA256SUMS")
 
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then

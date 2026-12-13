@@ -9,6 +9,7 @@ url='https://github.com/0pl1v10n/cyber-nexus'
 license=('GPL-3.0-or-later')
 depends=('gtk3' 'glib2' 'json-glib' 'libsoup3' 'libarchive' 'libsecret' 'sqlite')
 makedepends=('meson' 'ninja')
+options=('!debug')
 source=("$pkgname-$pkgver-source.tar.gz::$url/releases/download/v$pkgver/$pkgname-$pkgver-source.tar.gz")
 # The release build fills in the checksum of the attached source archive.
 # Replace SKIP after downloading the matching PKGBUILD from the release.
