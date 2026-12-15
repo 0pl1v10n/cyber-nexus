@@ -21,6 +21,10 @@
 
 #include <glib/gstdio.h>
 
+#ifdef HAVE_LIBSOUP
+#include <libsoup/soup.h>
+#endif
+
 /* File browser columns */
 enum
 {
@@ -113,6 +117,7 @@ struct _CnWindow
   GtkWidget *downloads_stack;
 
   /* Nexus store */
+  GtkWidget *store_gate_stack;
   GtkWidget *store_list;
   GtkWidget *store_search;
   GtkWidget *store_sort;
@@ -3685,126 +3690,113 @@ on_store_uninstall_clicked (GtkButton *button, CnWindow *self)
   g_clear_error (&error);
 }
 
-static GtkWidget *
-build_store_row (CnWindow *self, CnStoreMod *mod)
+
+typedef struct
 {
-  GtkWidget *row = gtk_list_box_row_new ();
-  GtkWidget *card = gtk_box_new (GTK_ORIENTATION_VERTICAL, 7);
-  GtkWidget *top = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
-  GtkWidget *name = gtk_label_new (mod->name != NULL ? mod->name : "Mod");
-  gchar *version_text = mod->version != NULL && *mod->version != '\0'
-                          ? g_strdup_printf ("v%s", mod->version)
-                          : g_strdup ("");
-  GtkWidget *version = gtk_label_new (version_text);
-  GtkWidget *meta = gtk_label_new (NULL);
-  GtkWidget *summary = gtk_label_new (
-    mod->summary != NULL && *mod->summary != '\0'
-      ? mod->summary : "No summary provided.");
-  GtkWidget *actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
-  gboolean installed = store_mod_installed (self, mod->mod_id);
+  GtkWidget *image;
+  gchar *url;
+  GdkPixbuf *pixbuf;
+} StoreThumbRequest;
 
-  gtk_list_box_row_set_activatable (GTK_LIST_BOX_ROW (row), FALSE);
-  gtk_style_context_add_class (gtk_widget_get_style_context (card),
-                               "cn-store-card");
-  gtk_label_set_xalign (GTK_LABEL (name), 0.0f);
-  gtk_label_set_ellipsize (GTK_LABEL (name), PANGO_ELLIPSIZE_END);
-  gtk_widget_set_hexpand (name, TRUE);
-  gtk_style_context_add_class (gtk_widget_get_style_context (name),
-                               "cn-store-name");
+static gboolean
+apply_store_thumb (gpointer user_data)
+{
+  StoreThumbRequest *request = user_data;
 
-  gtk_label_set_xalign (GTK_LABEL (version), 0.0f);
-  gtk_style_context_add_class (gtk_widget_get_style_context (version),
-                               "cn-store-meta");
+  if (request->image != NULL && GTK_IS_IMAGE (request->image) &&
+      request->pixbuf != NULL)
+    gtk_image_set_from_pixbuf (GTK_IMAGE (request->image), request->pixbuf);
 
-  gchar *downloads = format_store_count (mod->downloads);
-  gchar *endorsements = format_store_count (mod->endorsements);
-  gchar *meta_text = g_strdup_printf (
-    "%s · %s · %s downloads · %s endorsements",
-    mod->author != NULL && *mod->author != '\0' ? mod->author : "Unknown author",
-    mod->category != NULL && *mod->category != '\0' ? mod->category : "Uncategorised",
-    downloads, endorsements);
+  g_clear_object (&request->pixbuf);
+  if (request->image != NULL)
+    g_object_unref (request->image);
+  g_free (request->url);
+  g_free (request);
+  return G_SOURCE_REMOVE;
+}
 
-  gtk_label_set_text (GTK_LABEL (meta), meta_text);
-  gtk_label_set_xalign (GTK_LABEL (meta), 0.0f);
-  gtk_style_context_add_class (gtk_widget_get_style_context (meta),
-                               "cn-store-meta");
+static void
+store_thumb_worker (GTask *task, gpointer source, gpointer task_data,
+                    GCancellable *cancellable)
+{
+  (void) source;
+  (void) cancellable;
+  StoreThumbRequest *request = task_data;
+#ifdef HAVE_LIBSOUP
+  SoupSession *session = soup_session_new_with_options (
+    "user-agent", "cyber-nexus/" CN_VERSION " (Linux; GTK3)",
+    "timeout", 20,
+    NULL);
+  SoupMessage *message = soup_message_new ("GET", request->url);
+  GError *error = NULL;
+  GBytes *bytes = soup_session_send_and_read (session, message, NULL, &error);
 
-  gtk_label_set_xalign (GTK_LABEL (summary), 0.0f);
-  gtk_label_set_line_wrap (GTK_LABEL (summary), TRUE);
-  gtk_label_set_max_width_chars (GTK_LABEL (summary), 108);
-  gtk_style_context_add_class (gtk_widget_get_style_context (summary),
-                               "cn-store-summary");
-
-  gtk_box_pack_start (GTK_BOX (top), name, TRUE, TRUE, 0);
-
-  if (mod->adult)
+  if (bytes != NULL && SOUP_STATUS_IS_SUCCESSFUL (soup_message_get_status (message)))
     {
-      GtkWidget *adult = gtk_label_new ("18+");
-      gtk_style_context_add_class (gtk_widget_get_style_context (adult),
-                                   "cn-store-age");
-      gtk_box_pack_start (GTK_BOX (top), adult, FALSE, FALSE, 0);
+      gsize size = 0;
+      const guint8 *data = g_bytes_get_data (bytes, &size);
+      GInputStream *stream = g_memory_input_stream_new_from_data (data, size, NULL);
+      GdkPixbuf *loaded = gdk_pixbuf_new_from_stream (stream, NULL, NULL);
+      g_object_unref (stream);
+
+      if (loaded != NULL)
+        {
+          gint w = gdk_pixbuf_get_width (loaded);
+          gint h = gdk_pixbuf_get_height (loaded);
+          gint target_h = 158;
+          gint target_w = 280;
+          if (w > 0 && h > 0)
+            {
+              gdouble scale = MAX ((gdouble) target_w / w, (gdouble) target_h / h);
+              gint sw = MAX (target_w, (gint) (w * scale));
+              gint sh = MAX (target_h, (gint) (h * scale));
+              GdkPixbuf *scaled = gdk_pixbuf_scale_simple (loaded, sw, sh,
+                                                           GDK_INTERP_BILINEAR);
+              g_object_unref (loaded);
+              if (scaled != NULL)
+                {
+                  gint x = MAX (0, (gdk_pixbuf_get_width (scaled) - target_w) / 2);
+                  gint y = MAX (0, (gdk_pixbuf_get_height (scaled) - target_h) / 2);
+                  request->pixbuf = gdk_pixbuf_new_subpixbuf (scaled, x, y,
+                                                              MIN (target_w, gdk_pixbuf_get_width (scaled)),
+                                                              MIN (target_h, gdk_pixbuf_get_height (scaled)));
+                  g_object_unref (scaled);
+                }
+            }
+          else
+            {
+              g_object_unref (loaded);
+            }
+        }
     }
 
-  if (installed)
-    {
-      GtkWidget *pill = make_pill ("INSTALLED", "cn-pill-ok");
-      gtk_box_pack_start (GTK_BOX (top), pill, FALSE, FALSE, 0);
-    }
+  g_clear_pointer (&bytes, g_bytes_unref);
+  g_clear_error (&error);
+  g_object_unref (message);
+  g_object_unref (session);
+#endif
+  g_idle_add (apply_store_thumb, request);
+  g_task_return_boolean (task, TRUE);
+}
 
-  gtk_box_pack_start (GTK_BOX (top), version, FALSE, FALSE, 0);
+static void
+load_store_thumb (CnWindow *self, GtkWidget *image, const gchar *url)
+{
+#ifndef HAVE_LIBSOUP
+  (void) self; (void) image; (void) url; return;
+#else
+  (void) self;
+  if (url == NULL || *url == '\0')
+    return;
 
-  GtkWidget *view = gtk_button_new_with_label ("View");
-  GtkWidget *install = gtk_button_new_with_label (installed ? "Reinstall"
-                                                            : "Install");
-  GtkWidget *uninstall = NULL;
-
-  if (installed)
-    {
-      uninstall = gtk_button_new_with_label ("Uninstall");
-      gtk_style_context_add_class (gtk_widget_get_style_context (uninstall),
-                                   "cn-ghost");
-      g_object_set_data_full (G_OBJECT (uninstall), "store-mod",
-                              store_mod_ref_new (mod),
-                              (GDestroyNotify) store_mod_ref_free);
-      g_signal_connect (uninstall, "clicked",
-                        G_CALLBACK (on_store_uninstall_clicked), self);
-    }
-
-  gtk_style_context_add_class (gtk_widget_get_style_context (view),
-                               "cn-ghost");
-  gtk_style_context_add_class (gtk_widget_get_style_context (install),
-                               "suggested-action");
-
-  g_object_set_data_full (G_OBJECT (view), "store-mod",
-                          store_mod_ref_new (mod),
-                          (GDestroyNotify) store_mod_ref_free);
-  g_object_set_data_full (G_OBJECT (install), "store-mod",
-                          store_mod_ref_new (mod),
-                          (GDestroyNotify) store_mod_ref_free);
-
-  g_signal_connect (view, "clicked", G_CALLBACK (on_store_view_clicked), self);
-  g_signal_connect (install, "clicked",
-                    G_CALLBACK (on_store_install_clicked), self);
-
-  gtk_box_pack_start (GTK_BOX (actions), view, FALSE, FALSE, 0);
-
-  if (uninstall != NULL)
-    gtk_box_pack_start (GTK_BOX (actions), uninstall, FALSE, FALSE, 0);
-
-  gtk_box_pack_end (GTK_BOX (actions), install, FALSE, FALSE, 0);
-
-  gtk_box_pack_start (GTK_BOX (card), top, FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (card), meta, FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (card), summary, FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (card), actions, FALSE, FALSE, 0);
-  gtk_container_add (GTK_CONTAINER (row), card);
-
-  g_free (meta_text);
-  g_free (downloads);
-  g_free (endorsements);
-  g_free (version_text);
-
-  return row;
+  StoreThumbRequest *request = g_new0 (StoreThumbRequest, 1);
+  request->image = g_object_ref (image);
+  request->url = g_strdup (url);
+  GTask *task = g_task_new (NULL, NULL, NULL, NULL);
+  g_task_set_task_data (task, request, NULL);
+  g_task_run_in_thread (task, store_thumb_worker);
+  g_object_unref (task);
+#endif
 }
 
 static void
@@ -3821,6 +3813,114 @@ clear_store_list (CnWindow *self)
   g_list_free (children);
 }
 
+static GtkWidget *
+build_store_card (CnWindow *self, CnStoreMod *mod)
+{
+  gboolean installed = store_mod_installed (self, mod->mod_id);
+  GtkWidget *card = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  GtkWidget *image = gtk_image_new_from_icon_name (
+    "image-x-generic-symbolic", GTK_ICON_SIZE_DIALOG);
+  GtkWidget *body = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  GtkWidget *name = gtk_label_new (mod->name != NULL ? mod->name : "Mod");
+  GtkWidget *meta = gtk_label_new (NULL);
+  GtkWidget *summary = gtk_label_new (
+    mod->summary != NULL && *mod->summary != '\0'
+      ? mod->summary : "No summary provided.");
+  GtkWidget *badges = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  GtkWidget *actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  GtkWidget *view = gtk_button_new_with_label ("View");
+  GtkWidget *install = gtk_button_new_with_label (installed ? "Reinstall"
+                                                            : "Install");
+
+  gtk_style_context_add_class (gtk_widget_get_style_context (card), "cn-store-card");
+  gtk_style_context_add_class (gtk_widget_get_style_context (image), "cn-store-thumb");
+  gtk_widget_set_size_request (image, 280, 158);
+  gtk_widget_set_halign (image, GTK_ALIGN_FILL);
+  gtk_widget_set_valign (image, GTK_ALIGN_CENTER);
+
+  if (mod->picture_url != NULL && *mod->picture_url != '\0')
+    load_store_thumb (self, image, mod->picture_url);
+
+  gtk_widget_set_margin_start (body, 12);
+  gtk_widget_set_margin_end (body, 12);
+  gtk_widget_set_margin_top (body, 10);
+  gtk_widget_set_margin_bottom (body, 12);
+
+  gtk_label_set_xalign (GTK_LABEL (name), 0.0f);
+  gtk_label_set_ellipsize (GTK_LABEL (name), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars (GTK_LABEL (name), 28);
+  gtk_style_context_add_class (gtk_widget_get_style_context (name), "cn-store-name");
+
+  gchar *downloads = format_store_count (mod->downloads);
+  gchar *endorsements = format_store_count (mod->endorsements);
+  gchar *meta_text = g_strdup_printf (
+    "%s\n%s downloads · %s endorsements",
+    mod->author != NULL && *mod->author != '\0' ? mod->author : "Unknown author",
+    downloads, endorsements);
+  gtk_label_set_text (GTK_LABEL (meta), meta_text);
+  gtk_label_set_xalign (GTK_LABEL (meta), 0.0f);
+  gtk_label_set_line_wrap (GTK_LABEL (meta), TRUE);
+  gtk_style_context_add_class (gtk_widget_get_style_context (meta), "cn-store-meta");
+
+  gtk_label_set_xalign (GTK_LABEL (summary), 0.0f);
+  gtk_label_set_line_wrap (GTK_LABEL (summary), TRUE);
+  gtk_label_set_lines (GTK_LABEL (summary), 3);
+  gtk_label_set_ellipsize (GTK_LABEL (summary), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars (GTK_LABEL (summary), 30);
+  gtk_style_context_add_class (gtk_widget_get_style_context (summary), "cn-store-summary");
+
+  if (mod->category != NULL && *mod->category != '\0')
+    gtk_box_pack_start (GTK_BOX (badges),
+                        make_pill (mod->category, "cn-pill-info"), FALSE, FALSE, 0);
+  if (installed)
+    gtk_box_pack_start (GTK_BOX (badges), make_pill ("INSTALLED", "cn-pill-ok"),
+                        FALSE, FALSE, 0);
+  if (mod->adult)
+    {
+      GtkWidget *adult = gtk_label_new ("18+");
+      gtk_style_context_add_class (gtk_widget_get_style_context (adult), "cn-store-age");
+      gtk_box_pack_start (GTK_BOX (badges), adult, FALSE, FALSE, 0);
+    }
+
+  gtk_style_context_add_class (gtk_widget_get_style_context (view), "cn-ghost");
+  gtk_style_context_add_class (gtk_widget_get_style_context (install), "suggested-action");
+  g_object_set_data_full (G_OBJECT (view), "store-mod", store_mod_ref_new (mod),
+                          (GDestroyNotify) store_mod_ref_free);
+  g_object_set_data_full (G_OBJECT (install), "store-mod", store_mod_ref_new (mod),
+                          (GDestroyNotify) store_mod_ref_free);
+  g_signal_connect (view, "clicked", G_CALLBACK (on_store_view_clicked), self);
+  g_signal_connect (install, "clicked", G_CALLBACK (on_store_install_clicked), self);
+
+  if (installed)
+    {
+      GtkWidget *uninstall = gtk_button_new_with_label ("Uninstall");
+      gtk_style_context_add_class (gtk_widget_get_style_context (uninstall), "cn-ghost");
+      g_object_set_data_full (G_OBJECT (uninstall), "store-mod",
+                              store_mod_ref_new (mod),
+                              (GDestroyNotify) store_mod_ref_free);
+      g_signal_connect (uninstall, "clicked",
+                        G_CALLBACK (on_store_uninstall_clicked), self);
+      gtk_box_pack_start (GTK_BOX (actions), uninstall, FALSE, FALSE, 0);
+    }
+
+  gtk_box_pack_start (GTK_BOX (actions), view, FALSE, FALSE, 0);
+  gtk_box_pack_end (GTK_BOX (actions), install, FALSE, FALSE, 0);
+
+  gtk_box_pack_start (GTK_BOX (body), name, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (body), meta, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (body), badges, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (body), summary, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (body), actions, FALSE, FALSE, 0);
+
+  gtk_box_pack_start (GTK_BOX (card), image, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (card), body, TRUE, TRUE, 0);
+
+  g_free (meta_text);
+  g_free (downloads);
+  g_free (endorsements);
+  return card;
+}
+
 static void
 populate_store (CnWindow *self)
 {
@@ -3833,21 +3933,19 @@ populate_store (CnWindow *self)
     {
       GtkWidget *empty = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
       GtkWidget *icon = gtk_image_new_from_icon_name (
-        "system-software-install-symbolic", GTK_ICON_SIZE_DIALOG);
-      GtkWidget *title = gtk_label_new ("Nothing loaded yet");
+        "system-search-symbolic", GTK_ICON_SIZE_DIALOG);
+      GtkWidget *title = gtk_label_new ("No mods found");
       GtkWidget *hint = make_dim_label (
-        "Search for a mod, or browse what Cyberpunk 2077 players are using "
-        "on Nexus.");
+        "Search for a mod, or browse what Cyberpunk 2077 players are using on Nexus.");
       gtk_widget_set_halign (empty, GTK_ALIGN_CENTER);
       gtk_widget_set_valign (empty, GTK_ALIGN_CENTER);
       gtk_widget_set_margin_top (empty, 36);
       gtk_label_set_justify (GTK_LABEL (hint), GTK_JUSTIFY_CENTER);
-      gtk_style_context_add_class (gtk_widget_get_style_context (title),
-                                   "cn-stat-value");
+      gtk_style_context_add_class (gtk_widget_get_style_context (title), "cn-stat-value");
       gtk_box_pack_start (GTK_BOX (empty), icon, FALSE, FALSE, 0);
       gtk_box_pack_start (GTK_BOX (empty), title, FALSE, FALSE, 0);
       gtk_box_pack_start (GTK_BOX (empty), hint, FALSE, FALSE, 0);
-      gtk_list_box_insert (GTK_LIST_BOX (self->store_list), empty, -1);
+      gtk_container_add (GTK_CONTAINER (self->store_list), empty);
       gtk_widget_show_all (self->store_list);
       return;
     }
@@ -3855,8 +3953,8 @@ populate_store (CnWindow *self)
   for (guint i = 0; i < self->store_mods->len; i++)
     {
       CnStoreMod *mod = g_ptr_array_index (self->store_mods, i);
-      gtk_list_box_insert (GTK_LIST_BOX (self->store_list),
-                           build_store_row (self, mod), -1);
+      gtk_flow_box_insert (GTK_FLOW_BOX (self->store_list),
+                           build_store_card (self, mod), -1);
     }
 
   gtk_widget_show_all (self->store_list);
@@ -3998,6 +4096,20 @@ on_store_search_finished (GObject *source,
     gtk_widget_set_sensitive (self->store_load_more, count >= 24);
 }
 
+static gboolean settings_has_api_key (void);
+static void refresh_store_access (CnWindow *self);
+
+static gboolean
+store_is_signed_in (CnWindow *self)
+{
+  CnNexusToken *token = cn_nexus_token_load ();
+  gboolean signed_in = token != NULL || settings_has_api_key ();
+
+  (void) self;
+  cn_nexus_token_free (token);
+  return signed_in;
+}
+
 static void
 start_store_search (CnWindow *self,
                     const gchar *query,
@@ -4007,6 +4119,12 @@ start_store_search (CnWindow *self,
 {
   if (self->store_loading || self->store_search == NULL)
     return;
+
+  if (!store_is_signed_in (self))
+    {
+      refresh_store_access (self);
+      return;
+    }
 
   self->store_loading = TRUE;
 
@@ -4084,10 +4202,47 @@ on_store_load_more_clicked (GtkButton *button, CnWindow *self)
                       self->store_offset, TRUE);
 }
 
+static void
+on_store_open_settings (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+  gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "settings");
+}
+
+static GtkWidget *
+build_store_signed_out (CnWindow *self)
+{
+  GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 12);
+  GtkWidget *icon = gtk_image_new_from_icon_name ("dialog-password-symbolic",
+                                                  GTK_ICON_SIZE_DIALOG);
+  GtkWidget *title = gtk_label_new ("Sign in to use the Nexus store");
+  GtkWidget *hint = make_dim_label (
+    "Add your Nexus personal API key in Settings, or sign in with OAuth, "
+    "then come back here to browse and install mods.");
+  GtkWidget *button = gtk_button_new_with_label ("Open Settings");
+
+  gtk_widget_set_halign (box, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign (box, GTK_ALIGN_CENTER);
+  gtk_widget_set_margin_top (box, 60);
+  gtk_widget_set_margin_bottom (box, 60);
+  gtk_label_set_justify (GTK_LABEL (hint), GTK_JUSTIFY_CENTER);
+  gtk_label_set_line_wrap (GTK_LABEL (hint), TRUE);
+  gtk_label_set_max_width_chars (GTK_LABEL (hint), 52);
+  gtk_style_context_add_class (gtk_widget_get_style_context (title), "cn-stat-value");
+  gtk_style_context_add_class (gtk_widget_get_style_context (button), "suggested-action");
+  g_signal_connect (button, "clicked", G_CALLBACK (on_store_open_settings), self);
+
+  gtk_box_pack_start (GTK_BOX (box), icon, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box), title, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box), hint, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box), button, FALSE, FALSE, 6);
+  return box;
+}
+
 static GtkWidget *
 build_store (CnWindow *self)
 {
-  GtkWidget *box = make_page_box ();
+  GtkWidget *outer = make_page_box ();
   GtkWidget *title_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
 
   gtk_box_pack_start (GTK_BOX (title_row), make_title ("Store"), FALSE, FALSE,
@@ -4130,17 +4285,22 @@ build_store (CnWindow *self)
 
   GtkWidget *status_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
   self->store_spinner = gtk_spinner_new ();
-  self->store_status = make_dim_label (
-    "Press Search to browse popular Cyberpunk 2077 mods.");
-  gtk_box_pack_start (GTK_BOX (status_row), self->store_spinner, FALSE, FALSE,
-                      0);
+  self->store_status = make_dim_label ("Sign in to browse Nexus mods.");
+  gtk_box_pack_start (GTK_BOX (status_row), self->store_spinner, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (status_row), self->store_status, TRUE, TRUE, 0);
 
-  self->store_list = gtk_list_box_new ();
-  gtk_list_box_set_selection_mode (GTK_LIST_BOX (self->store_list),
+  self->store_list = gtk_flow_box_new ();
+  gtk_flow_box_set_selection_mode (GTK_FLOW_BOX (self->store_list),
                                    GTK_SELECTION_NONE);
+  gtk_flow_box_set_max_children_per_line (GTK_FLOW_BOX (self->store_list), 8);
+  gtk_flow_box_set_min_children_per_line (GTK_FLOW_BOX (self->store_list), 1);
+  gtk_flow_box_set_homogeneous (GTK_FLOW_BOX (self->store_list), TRUE);
+  gtk_flow_box_set_row_spacing (GTK_FLOW_BOX (self->store_list), 14);
+  gtk_flow_box_set_column_spacing (GTK_FLOW_BOX (self->store_list), 14);
+  gtk_flow_box_set_activate_on_single_click (GTK_FLOW_BOX (self->store_list), FALSE);
+  gtk_widget_set_valign (self->store_list, GTK_ALIGN_START);
   gtk_style_context_add_class (gtk_widget_get_style_context (self->store_list),
-                               "cn-store-list");
+                               "cn-store-grid");
 
   GtkWidget *scroll = gtk_scrolled_window_new (NULL, NULL);
   gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll),
@@ -4154,21 +4314,31 @@ build_store (CnWindow *self)
   g_signal_connect (self->store_load_more, "clicked",
                     G_CALLBACK (on_store_load_more_clicked), self);
 
-  gtk_box_pack_start (GTK_BOX (box), title_row, FALSE, FALSE, 0);
+  GtkWidget *store_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 12);
+  gtk_box_pack_start (GTK_BOX (store_box), toolbar, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (store_box), status_row, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (store_box), scroll, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (store_box), self->store_load_more, FALSE, FALSE, 0);
+
+  self->store_gate_stack = gtk_stack_new ();
+  gtk_stack_add_named (GTK_STACK (self->store_gate_stack),
+                       build_store_signed_out (self), "signed-out");
+  gtk_stack_add_named (GTK_STACK (self->store_gate_stack), store_box, "store");
+  gtk_stack_set_visible_child_name (GTK_STACK (self->store_gate_stack),
+                                    "signed-out");
+
+  gtk_box_pack_start (GTK_BOX (outer), title_row, FALSE, FALSE, 0);
   gtk_box_pack_start (
-    GTK_BOX (box),
+    GTK_BOX (outer),
     make_subtitle ("Browse the Nexus catalogue without leaving Cyber Nexus. "
                    "Premium accounts install the main file in one click; free "
                    "accounts use Nexus's browser handoff. Cyber Nexus labels "
                    "non-pack mods as unsupported and never deploys anything "
                    "automatically."),
     FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (box), toolbar, FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (box), status_row, FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (box), scroll, TRUE, TRUE, 0);
-  gtk_box_pack_start (GTK_BOX (box), self->store_load_more, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (outer), self->store_gate_stack, TRUE, TRUE, 0);
 
-  return box;
+  return outer;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -5060,6 +5230,47 @@ entries_to_settings (CnWindow *self)
   return settings;
 }
 
+static gboolean
+settings_has_api_key (void)
+{
+  CnSettings *settings = cn_settings_load ();
+  gboolean has = settings != NULL &&
+                 settings->api_key != NULL &&
+                 *settings->api_key != '\0';
+
+  cn_settings_free (settings);
+  return has;
+}
+
+static void
+refresh_store_access (CnWindow *self)
+{
+  gboolean signed_in = FALSE;
+  CnNexusToken *token = cn_nexus_token_load ();
+
+  signed_in = token != NULL || settings_has_api_key ();
+  cn_nexus_token_free (token);
+
+  if (self->store_gate_stack == NULL)
+    return;
+
+  gtk_stack_set_visible_child_name (GTK_STACK (self->store_gate_stack),
+                                    signed_in ? "store" : "signed-out");
+
+  if (!signed_in)
+    {
+      if (self->store_spinner != NULL)
+        gtk_spinner_stop (GTK_SPINNER (self->store_spinner));
+      if (self->store_status != NULL)
+        gtk_label_set_text (GTK_LABEL (self->store_status),
+                            "Sign in to browse Nexus mods.");
+      return;
+    }
+
+  if (!self->store_loaded && !self->store_loading)
+    start_store_search (self, "", "downloads", 0, FALSE);
+}
+
 void
 cn_window_refresh_account (GtkWidget *window)
 {
@@ -5069,6 +5280,11 @@ cn_window_refresh_account (GtkWidget *window)
     return;
 
   CnNexusToken *token = cn_nexus_token_load ();
+  CnSettings *settings = cn_settings_load ();
+  gboolean has_key = settings != NULL &&
+                     settings->api_key != NULL &&
+                     *settings->api_key != '\0';
+  gboolean signed_in = token != NULL || has_key;
 
   if (token != NULL)
     {
@@ -5087,11 +5303,20 @@ cn_window_refresh_account (GtkWidget *window)
                             "Signed in; the access token will refresh on the "
                             "next request.");
     }
+  else if (has_key)
+    {
+      gtk_label_set_text (GTK_LABEL (self->lbl_account),
+                          "Signed in with a Nexus API key. Store and metadata "
+                          "requests use this key. Add an OAuth client id to "
+                          "use browser sign-in instead.");
+      gtk_widget_set_sensitive (self->btn_signin, TRUE);
+      gtk_widget_set_sensitive (self->btn_signout, FALSE);
+    }
   else
     {
       gtk_label_set_text (GTK_LABEL (self->lbl_account),
-                          "Not signed in. Sign in for Nexus metadata and "
-                          "downloads, or use an API key for development.");
+                          "Not signed in. Sign in with Nexus or add a personal "
+                          "API key in Settings to use the store.");
       gtk_widget_set_sensitive (self->btn_signin, TRUE);
       gtk_widget_set_sensitive (self->btn_signout, FALSE);
     }
@@ -5104,14 +5329,16 @@ cn_window_refresh_account (GtkWidget *window)
       gtk_style_context_remove_class (context, "cn-pill-ok");
       gtk_style_context_remove_class (context, "cn-pill-warn");
       gtk_style_context_add_class (context,
-                                   token != NULL ? "cn-pill-ok"
-                                                 : "cn-pill-warn");
+                                   signed_in ? "cn-pill-ok" : "cn-pill-warn");
       gtk_label_set_text (GTK_LABEL (self->lbl_side_account),
-                          token != NULL ? "NEXUS · SIGNED IN"
-                                        : "NEXUS · SIGNED OUT");
+                          signed_in ? "NEXUS · SIGNED IN"
+                                    : "NEXUS · SIGNED OUT");
     }
 
+  cn_settings_free (settings);
   cn_nexus_token_free (token);
+
+  refresh_store_access (self);
 }
 
 static void
@@ -5123,9 +5350,12 @@ on_save_settings_clicked (GtkButton *button, CnWindow *self)
   GError *error = NULL;
 
   if (cn_settings_save (settings, &error))
-    show_message (self, GTK_MESSAGE_INFO, "Settings saved",
-                  "Account and pack settings were written to "
-                  "~/.config/cyber-nexus/settings.ini.");
+    {
+      show_message (self, GTK_MESSAGE_INFO, "Settings saved",
+                    "Account and pack settings were written to "
+                    "~/.config/cyber-nexus/settings.ini.");
+      cn_window_refresh_account (GTK_WIDGET (self));
+    }
   else
     show_message (self, GTK_MESSAGE_ERROR, "Cannot save settings",
                   error != NULL ? error->message : "Unknown error");

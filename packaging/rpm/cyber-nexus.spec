@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           cyber-nexus
-Version:        0.1.1
+Version:        0.1.2
 Release:        1%{?dist}
 Summary:        Curated Cyberpunk 2077 mod pack manager
 License:        GPL-3.0-or-later
@@ -50,6 +50,11 @@ Premium accounts can install directly.
 %{_datadir}/icons/hicolor/scalable/apps/io.github._0pl1v10n.CyberNexus.svg
 
 %changelog
+* Tue Dec 15 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.1.2-1
+- Treat a saved Nexus API key as signed in and gate the store behind sign-in.
+- Redesign the Nexus store as a thumbnail grid.
+- Package the Arch release as a zip containing PKGBUILD, .SRCINFO, and the package.
+
 * Sun Dec 13 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.1.1-1
 - Check for Cyber Nexus updates automatically at startup and show a reminder.
 - Generate release notes with the changes since the previous tag.

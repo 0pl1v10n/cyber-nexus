@@ -195,13 +195,18 @@ jobs:
 
       - name: Build Arch package
         run: |
+          pacman -S --noconfirm --needed zip
           su builder -c 'cd packaging/arch && makepkg --noconfirm'
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist
           find packaging/arch -maxdepth 1 -name '*.pkg.tar.*' -exec mv {} dist/ \;
           cp packaging/arch/PKGBUILD dist/PKGBUILD
           su builder -c 'cd packaging/arch && makepkg --printsrcinfo' \
-            > "dist/cyber-nexus-$VERSION.SRCINFO"
+            > "dist/.SRCINFO"
+          cp "dist/.SRCINFO" "dist/cyber-nexus-$VERSION.SRCINFO"
+          (cd dist && zip "cyber-nexus-$VERSION-arch-x86_64.zip" PKGBUILD .SRCINFO ./*.pkg.tar.*)
+          # Keep only the zip as the Arch release asset.
+          find dist -maxdepth 1 -type f ! -name '*.zip' -delete
 
       - name: Upload Arch package
         uses: actions/upload-artifact@v4
@@ -315,14 +320,14 @@ jobs:
 
           ### Arch Linux
 
-          Download \`PKGBUILD\` into an empty directory and run:
+          Download \`cyber-nexus-$VERSION-arch-x86_64.zip\`, extract it, then run:
 
           \`\`\`sh
+          unzip cyber-nexus-$VERSION-arch-x86_64.zip
           makepkg -si
           \`\`\`
 
-          The PKGBUILD downloads the attached source archive and verifies its
-          SHA-256 checksum.
+          The zip contains \`PKGBUILD\`, \`.SRCINFO\`, and the built package.
 
           ### NixOS / Nix
 
@@ -343,7 +348,7 @@ jobs:
 
           - \`cyber-nexus_${VERSION}_amd64.deb\` — Debian/Ubuntu package
           - \`cyber-nexus-*.rpm\` — Fedora package
-          - \`cyber-nexus-*-x86_64.pkg.tar.zst\` plus \`PKGBUILD\`/\`SRCINFO\` — Arch package
+          - \`cyber-nexus-$VERSION-arch-x86_64.zip\` — Arch package (\`PKGBUILD\`, \`.SRCINFO\`, built package)
           - \`cyber-nexus-$VERSION-nix-src.tar.gz\` plus the repository flake — Nix/NixOS
           - \`cyber-nexus-$VERSION-linux-x86_64.tar.gz\` — generic install tree
           - \`cyber-nexus-$VERSION-source.tar.gz\` — source archive
