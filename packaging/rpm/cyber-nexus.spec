@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           cyber-nexus
-Version:        0.1.2
+Version:        0.1.3
 Release:        1%{?dist}
 Summary:        Curated Cyberpunk 2077 mod pack manager
 License:        GPL-3.0-or-later
@@ -47,9 +47,15 @@ Premium accounts can install directly.
 %{_datadir}/applications/io.github._0pl1v10n.CyberNexus.desktop
 %{_datadir}/metainfo/io.github._0pl1v10n.CyberNexus.metainfo.xml
 %{_datadir}/cyber-nexus/
-%{_datadir}/icons/hicolor/scalable/apps/io.github._0pl1v10n.CyberNexus.svg
+%{_datadir}/icons/hicolor/*/apps/io.github._0pl1v10n.CyberNexus.*
 
 %changelog
+* Tue Dec 15 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.1.3-1
+- Add hover borders and a subtle lift to store cards.
+- Use the new Cyber Nexus icon in the hicolor icon theme.
+- Add persistent logs, terminal diagnostics, and fatal-signal backtraces.
+- Add log-file, verbose, and version command-line options.
+
 * Tue Dec 15 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.1.2-1
 - Treat a saved Nexus API key as signed in and gate the store behind sign-in.
 - Redesign the Nexus store as a thumbnail grid.

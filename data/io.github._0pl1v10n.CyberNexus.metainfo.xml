@@ -22,6 +22,25 @@
       clean-state profiles.
     </p>
   </description>
+  <releases>
+    <release version="0.1.3" date="2026-12-15">
+      <description>
+        <p>Focused polish and diagnostics for the Nexus store.</p>
+        <ul>
+          <li>Accent border on the store card under the cursor.</li>
+          <li>Slight hover lift without changing the grid layout.</li>
+          <li>New app icon installed in the hicolor icon theme.</li>
+          <li>Persistent rotating log file with terminal mirroring.</li>
+          <li>Backtrace written to the log on a fatal signal.</li>
+          <li>--log-file, --verbose, and --version options.</li>
+          <li>Open log file button on the Updates page.</li>
+          <li>Store search results and failures logged.</li>
+          <li>Update-check, Steam, and pack-load activity logged.</li>
+          <li>Play launches and OAuth sign-in outcomes logged.</li>
+        </ul>
+      </description>
+    </release>
+  </releases>
   <launchable type="desktop-id">io.github._0pl1v10n.CyberNexus.desktop</launchable>
   <content_rating type="oars-1.1"/>
 </component>

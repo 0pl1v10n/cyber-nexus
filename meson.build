@@ -1,5 +1,5 @@
 project('cyber-nexus', 'c',
-  version: '0.1.2',
+  version: '0.1.3',
   license: 'GPL-3.0-or-later',
   meson_version: '>=0.60.0',
   default_options: [
@@ -24,6 +24,8 @@ libarchive_dep = dependency('libarchive', required: false)
 sqlite_dep     = dependency('sqlite3', required: false)
 libsecret_dep  = dependency('libsecret-1', required: false)
 
+cc = meson.get_compiler('c')
+
 conf = configuration_data()
 conf.set('VERSION', meson.project_version())
 conf.set('DATADIR', join_paths(get_option('prefix'), get_option('datadir'),
@@ -33,7 +35,11 @@ conf.set('HAVE_LIBSOUP', libsoup_dep.found())
 conf.set('HAVE_LIBARCHIVE', libarchive_dep.found())
 conf.set('HAVE_SQLITE', sqlite_dep.found())
 conf.set('HAVE_LIBSECRET', libsecret_dep.found())
+conf.set('HAVE_EXECINFO', cc.has_header('execinfo.h'))
 configure_file(input: 'config.h.in', output: 'config.h', configuration: conf)
+
+# Fatal-signal backtraces keep function names when installed with symbols.
+add_project_link_arguments('-rdynamic', language: 'c')
 
 deps = [glib_dep, gobject_dep, gio_dep, gtk_dep, json_dep]
 foreach d : [libsoup_dep, libarchive_dep, sqlite_dep, libsecret_dep]
@@ -55,6 +61,7 @@ core_sources = files(
   'src/cn-selection.c',
   'src/cn-deploy.c',
   'src/cn-install.c',
+  'src/cn-log.c',
   'src/cn-overlay.c',
   'src/cn-updates.c',
   'src/cn-settings.c',
@@ -126,6 +133,14 @@ install_data('data/style.css',
   install_dir: join_paths(datadir, 'cyber-nexus'))
 install_data('data/io.github._0pl1v10n.CyberNexus.svg',
   install_dir: join_paths(datadir, 'icons', 'hicolor', 'scalable', 'apps'))
+
+foreach size : ['16', '32', '48', '64', '128', '256', '512']
+  install_data(
+    'data/icons/io.github._0pl1v10n.CyberNexus-' + size + '.png',
+    rename: 'io.github._0pl1v10n.CyberNexus.png',
+    install_dir: join_paths(datadir, 'icons', 'hicolor',
+                            size + 'x' + size, 'apps'))
+endforeach
 install_data('pack/pack.json',
   install_dir: join_paths(datadir, 'cyber-nexus'))
 install_data('LICENSE',

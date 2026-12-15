@@ -1,5 +1,6 @@
 #include "cn-app.h"
 
+#include "cn-log.h"
 #include "cn-nexus.h"
 #include "cn-theme.h"
 #include "cn-window.h"
@@ -49,6 +50,8 @@ handle_oauth_callback (GApplication *application, const gchar *url)
 
   if (user == NULL)
     {
+      g_warning ("Nexus OAuth callback failed: %s",
+                 error != NULL ? error->message : "unknown error");
       cn_window_show_notice (GTK_WIDGET (window), GTK_MESSAGE_ERROR,
                              "Nexus sign-in failed",
                              error != NULL ? error->message
@@ -56,6 +59,9 @@ handle_oauth_callback (GApplication *application, const gchar *url)
       g_clear_error (&error);
       return;
     }
+
+  g_info ("Nexus OAuth sign-in completed for %s", user->name != NULL
+                                                    ? user->name : "a user");
 
   gchar *detail = g_strdup_printf (
     "Signed in as %s (%s account).", user->name,
@@ -94,6 +100,9 @@ cn_app_command_line (GApplication *application,
       return 0;
     }
 
+  g_info ("Handling an nxm:// request (%s)",
+          is_oauth_callback (nxm) ? "OAuth callback" : "mod link");
+
   if (is_oauth_callback (nxm))
     {
       handle_oauth_callback (application, nxm);
@@ -117,11 +126,14 @@ cn_app_startup (GApplication *application)
   /* The theme provider needs an initialized GTK display, which the parent
    * startup has just created. */
   cn_theme_init ();
+  g_info ("GTK application started with display %s",
+          g_getenv ("DISPLAY") != NULL ? g_getenv ("DISPLAY") : "unknown");
 }
 
 static void
 cn_app_shutdown (GApplication *application)
 {
+  g_info ("GTK application is shutting down");
   cn_theme_shutdown ();
 
   G_APPLICATION_CLASS (cn_app_parent_class)->shutdown (application);

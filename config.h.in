@@ -8,3 +8,4 @@
 #mesondefine HAVE_LIBARCHIVE
 #mesondefine HAVE_SQLITE
 #mesondefine HAVE_LIBSECRET
+#mesondefine HAVE_EXECINFO

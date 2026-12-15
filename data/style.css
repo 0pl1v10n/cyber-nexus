@@ -404,8 +404,13 @@ list row:selected {
 }
 
 .cn-store-grid flowboxchild {
-  padding: 0;
+  padding: 4px;
   background: transparent;
+  transition: padding 140ms ease;
+}
+
+.cn-store-grid flowboxchild:hover {
+  padding: 0;
 }
 
 .cn-store-card {
@@ -414,13 +419,18 @@ list row:selected {
   border-radius: 14px;
   padding: 0;
   min-width: 260px;
-  transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  outline: 1px solid transparent;
+  outline-offset: 1px;
+  transition: background-color 140ms ease, border-color 140ms ease,
+              box-shadow 140ms ease, outline-color 140ms ease;
 }
 
-.cn-store-card:hover {
+/* Only the card under the cursor gets the accent border and a small lift. */
+.cn-store-grid flowboxchild:hover .cn-store-card {
   background-color: @cn_card_hi;
-  border-color: @cn_border_hi;
-  box-shadow: 0 4px 14px alpha(#000000, 0.24);
+  border: 2px solid @cn_accent;
+  outline-color: alpha(@cn_accent, 0.35);
+  box-shadow: 0 6px 18px alpha(#000000, 0.28);
 }
 
 .cn-store-thumb {

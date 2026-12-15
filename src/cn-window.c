@@ -7,6 +7,7 @@
 #include "cn-deploy.h"
 #include "cn-download.h"
 #include "cn-install.h"
+#include "cn-log.h"
 #include "cn-mods.h"
 #include "cn-nexus.h"
 #include "cn-overlay.h"
@@ -144,6 +145,7 @@ struct _CnWindow
   GtkWidget *btn_check_mods;
   GtkWidget *btn_check_app;
   GtkWidget *btn_open_release;
+  GtkWidget *btn_open_log;
   GtkWidget *app_update_bar;
   GtkWidget *lbl_app_update_bar;
   gchar *app_release_url;
@@ -1797,6 +1799,11 @@ on_app_check_finished (GObject *source, GAsyncResult *result,
 
   if (checked == NULL || checked->error != NULL)
     {
+      g_warning ("Cyber Nexus update check failed: %s",
+                 checked != NULL && checked->error != NULL
+                   ? checked->error
+                   : (error != NULL ? error->message : "unknown error"));
+
       if (checked != NULL && checked->automatic)
         gtk_label_set_text (GTK_LABEL (self->lbl_app_update),
                             "Could not check for a Cyber Nexus update. Use "
@@ -1812,6 +1819,9 @@ on_app_check_finished (GObject *source, GAsyncResult *result,
     }
   else
     {
+      g_info ("Cyber Nexus update check: local %s, latest %s%s",
+              CN_VERSION, checked->version != NULL ? checked->version : "?",
+              checked->newer ? " (newer available)" : " (up to date)");
       gtk_label_set_text (GTK_LABEL (self->lbl_app_update), checked->message);
       g_free (self->app_release_url);
       self->app_release_url = g_strdup (checked->page_url);
@@ -1845,6 +1855,8 @@ start_app_check (CnWindow *self, gboolean automatic)
   cn_settings_free (settings);
 
   self->app_check_running = TRUE;
+  g_debug ("Checking GitHub releases for %s (automatic: %s)", repo,
+           automatic ? "yes" : "no");
   gtk_widget_set_sensitive (self->btn_check_app, FALSE);
   gtk_widget_set_sensitive (self->btn_open_release, FALSE);
   gtk_label_set_text (GTK_LABEL (self->lbl_app_update),
@@ -1901,6 +1913,22 @@ on_open_release_clicked (GtkButton *button, CnWindow *self)
     {
       show_message (self, GTK_MESSAGE_WARNING, "Cannot open the release page",
                     error != NULL ? error->message : self->app_release_url);
+      g_clear_error (&error);
+    }
+}
+
+static void
+on_open_log_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+
+  GError *error = NULL;
+
+  if (!cn_log_open_file (&error))
+    {
+      show_message (self, GTK_MESSAGE_WARNING, "Cannot open the log file",
+                    error != NULL ? error->message
+                                  : "No log file is available.");
       g_clear_error (&error);
     }
 }
@@ -2012,12 +2040,16 @@ on_play_clicked (GtkButton *button, CnWindow *self)
 
   if (!cn_steam_launch_game (&error))
     {
+      g_warning ("Cannot launch Cyberpunk 2077: %s",
+                 error != NULL ? error->message : "Steam returned an error");
       show_message (self, GTK_MESSAGE_ERROR, "Cannot launch the game",
                     error != NULL ? error->message
                                   : "Steam could not start Cyberpunk 2077.");
       g_clear_error (&error);
       return;
     }
+
+  g_info ("Asked Steam to launch Cyberpunk 2077");
 
   if (self->lbl_play_state != NULL)
     gtk_label_set_text (GTK_LABEL (self->lbl_play_state),
@@ -4046,15 +4078,17 @@ on_store_search_finished (GObject *source,
 
   if (finished == NULL)
     {
-      gtk_label_set_text (GTK_LABEL (self->store_status),
-                          error != NULL ? error->message
-                                        : "Nexus search failed");
+      const gchar *message = error != NULL ? error->message
+                                           : "Nexus search failed";
+      g_warning ("Nexus store search failed: %s", message);
+      gtk_label_set_text (GTK_LABEL (self->store_status), message);
       g_clear_error (&error);
       return;
     }
 
   if (finished->error != NULL)
     {
+      g_warning ("Nexus store search failed: %s", finished->error);
       gtk_label_set_text (GTK_LABEL (self->store_status), finished->error);
       return;
     }
@@ -4091,6 +4125,7 @@ on_store_search_finished (GObject *source,
       ? "search results" : "popular on Nexus");
   gtk_label_set_text (GTK_LABEL (self->store_status), status);
   g_free (status);
+  g_info ("Nexus store loaded %u mods", count);
 
   if (self->store_load_more != NULL)
     gtk_widget_set_sensitive (self->store_load_more, count >= 24);
@@ -4127,6 +4162,9 @@ start_store_search (CnWindow *self,
     }
 
   self->store_loading = TRUE;
+  g_debug ("Nexus search: query=%s sort=%s offset=%u append=%s",
+           query != NULL ? query : "", sort != NULL ? sort : "", offset,
+           append ? "yes" : "no");
 
   g_free (self->store_query);
   self->store_query = g_strdup (query != NULL ? query : "");
@@ -5071,14 +5109,19 @@ build_updates (CnWindow *self)
   GtkWidget *app_actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
   self->btn_check_app = gtk_button_new_with_label ("Check app update");
   self->btn_open_release = gtk_button_new_with_label ("Open release page");
+  self->btn_open_log = gtk_button_new_with_label ("Open log file");
   gtk_widget_set_sensitive (self->btn_open_release, FALSE);
   g_signal_connect (self->btn_check_app, "clicked",
                     G_CALLBACK (on_check_app_clicked), self);
   g_signal_connect (self->btn_open_release, "clicked",
                     G_CALLBACK (on_open_release_clicked), self);
+  g_signal_connect (self->btn_open_log, "clicked",
+                    G_CALLBACK (on_open_log_clicked), self);
   gtk_box_pack_start (GTK_BOX (app_actions), self->btn_check_app, FALSE,
                       FALSE, 0);
   gtk_box_pack_start (GTK_BOX (app_actions), self->btn_open_release, FALSE,
+                      FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (app_actions), self->btn_open_log, FALSE,
                       FALSE, 0);
 
   gtk_box_pack_start (GTK_BOX (app_card),
@@ -5250,6 +5293,7 @@ refresh_store_access (CnWindow *self)
 
   signed_in = token != NULL || settings_has_api_key ();
   cn_nexus_token_free (token);
+  g_debug ("Store access: %s", signed_in ? "signed in" : "signed out");
 
   if (self->store_gate_stack == NULL)
     return;
@@ -5615,6 +5659,11 @@ refresh_data (CnWindow *self)
     }
 
   self->game = cn_steam_detect ();
+  g_info ("Steam scan: game path %s, build %s",
+          self->game != NULL && self->game->game_path != NULL
+            ? self->game->game_path : "not found",
+          self->game != NULL && self->game->build_id != NULL
+            ? self->game->build_id : "unknown");
 
   g_clear_pointer (&self->pack, cn_pack_free);
 
@@ -5644,10 +5693,14 @@ refresh_data (CnWindow *self)
       gtk_label_set_text (GTK_LABEL (self->lbl_compat),
                           pack_error != NULL ? pack_error->message
                                              : "No pack manifest available");
+      g_warning ("Cannot load pack manifest %s: %s", pack_path,
+                 pack_error != NULL ? pack_error->message
+                                    : "no manifest available");
       g_clear_error (&pack_error);
     }
   else
     {
+      g_info ("Loaded pack %s from %s", self->pack->pack_version, pack_path);
       gtk_label_set_text (GTK_LABEL (self->lbl_pack), self->pack->pack_version);
       gchar *pack_detail =
         g_strdup_printf ("%u mods · %u groups · %u playstyles",

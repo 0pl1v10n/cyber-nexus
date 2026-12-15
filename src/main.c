@@ -1,12 +1,15 @@
 #include <gtk/gtk.h>
 #include <stdio.h>
 
+#include "config.h"
+
 #include "cn-app.h"
 #include "cn-archive.h"
 #include "cn-deploy.h"
 #include "cn-deps.h"
 #include "cn-download.h"
 #include "cn-install.h"
+#include "cn-log.h"
 #include "cn-mods.h"
 #include "cn-nexus.h"
 #include "cn-overlay.h"
@@ -1189,6 +1192,49 @@ install_archive_command (int argc, char **argv)
   return ok ? 0 : 1;
 }
 
+static gboolean
+parse_global_options (int *argc, char ***argv, gchar **log_file,
+                      gboolean *verbose, gboolean *version)
+{
+  gint out = 1;
+
+  for (gint i = 1; i < *argc; i++)
+    {
+      const gchar *arg = (*argv)[i];
+
+      if (g_strcmp0 (arg, "--verbose") == 0 || g_strcmp0 (arg, "-v") == 0)
+        {
+          *verbose = TRUE;
+          continue;
+        }
+
+      if (g_strcmp0 (arg, "--version") == 0 || g_strcmp0 (arg, "-V") == 0)
+        {
+          *version = TRUE;
+          continue;
+        }
+
+      if (g_strcmp0 (arg, "--log-file") == 0)
+        {
+          if (i + 1 >= *argc)
+            {
+              g_printerr ("error: --log-file needs a path\n");
+              return FALSE;
+            }
+
+          g_free (*log_file);
+          *log_file = g_strdup ((*argv)[++i]);
+          continue;
+        }
+
+      (*argv)[out++] = (*argv)[i];
+    }
+
+  (*argv)[out] = NULL;
+  *argc = out;
+  return TRUE;
+}
+
 static void
 print_usage (const gchar *program)
 {
@@ -1230,14 +1276,41 @@ print_usage (const gchar *program)
   g_print ("  --mods-dir <dir>        Override the scanned mods folder\n");
   g_print ("  --no-overlay            Do not merge local-pack.json\n");
   g_print ("  --dry-run               List deployment files without writing\n\n");
+  g_print ("Diagnostics:\n");
+  g_print ("  --version               Print the installed version\n");
+  g_print ("  --verbose               Include debug messages in the log\n");
+  g_print ("  --log-file <path>       Override the log file location\n");
+  g_print ("  (GUI) Updates → Open log file\n\n");
   g_print ("Environment:\n");
   g_print ("  CYBER_NEXUS_MODS_DIR, CYBER_NEXUS_LOCAL_PREFIXES,\n");
-  g_print ("  CYBER_NEXUS_PACK_FILE, STEAM_ROOT\n");
+  g_print ("  CYBER_NEXUS_PACK_FILE, STEAM_ROOT,\n");
+  g_print ("  CYBER_NEXUS_LOG_FILE, CYBER_NEXUS_NO_UPDATE_CHECK\n");
 }
 
 int
 main (int argc, char **argv)
 {
+  gchar *log_file = NULL;
+  gboolean verbose = FALSE;
+  gboolean show_version = FALSE;
+
+  if (!parse_global_options (&argc, &argv, &log_file, &verbose,
+                             &show_version))
+    {
+      g_free (log_file);
+      return 2;
+    }
+
+  cn_log_init (log_file, verbose);
+  g_free (log_file);
+  atexit (cn_log_shutdown);
+
+  if (show_version)
+    {
+      g_print ("Cyber Nexus %s\n", CN_VERSION);
+      return 0;
+    }
+
   if (argc > 1 && (g_strcmp0 (argv[1], "--help") == 0 ||
                    g_strcmp0 (argv[1], "-h") == 0))
     {
