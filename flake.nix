@@ -10,7 +10,7 @@
 
       cyber-nexus = pkgs.stdenv.mkDerivation {
         pname = "cyber-nexus";
-        version = "0.1.3";
+        version = "0.1.4";
         src = self;
 
         nativeBuildInputs = with pkgs; [

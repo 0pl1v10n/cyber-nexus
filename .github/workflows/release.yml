@@ -230,7 +230,7 @@ jobs:
       - name: Build the flake
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          sed -i "s/version = \"0.1.0\";/version = \"$VERSION\";/" flake.nix
+          sed -i -E "s/^([[:space:]]*)version = \"[^\"]+\";/\1version = \"$VERSION\";/" flake.nix
           nix build .#default --print-build-logs
 
       - name: Package the flake source

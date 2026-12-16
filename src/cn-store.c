@@ -182,15 +182,44 @@ add_condition_object (JsonBuilder *builder, const gchar *field,
       json_builder_begin_object (builder);
       json_builder_set_member_name (builder, "value");
       json_builder_add_string_value (builder, value);
+
+      if (op != NULL)
+        {
+          json_builder_set_member_name (builder, "op");
+          json_builder_add_string_value (builder, op);
+        }
+
       json_builder_end_object (builder);
     }
 
   json_builder_end_object (builder);
 }
 
-static gchar *
-build_filter_json (const gchar *query, const gchar *sort, guint count,
-                   guint offset)
+/* BooleanFilterValue requires a JSON boolean value, not a string. */
+static void
+add_bool_condition_object (JsonBuilder *builder, const gchar *field,
+                           gboolean value, const gchar *op)
+{
+  json_builder_begin_object (builder);
+  json_builder_set_member_name (builder, field);
+  json_builder_begin_object (builder);
+  json_builder_set_member_name (builder, "value");
+  json_builder_add_boolean_value (builder, value);
+
+  if (op != NULL)
+    {
+      json_builder_set_member_name (builder, "op");
+      json_builder_add_string_value (builder, op);
+    }
+
+  json_builder_end_object (builder);
+  json_builder_end_object (builder);
+}
+
+gchar *
+cn_store_build_search_variables (const gchar *query, const gchar *sort,
+                                 const gchar *category, gboolean hide_adult,
+                                 guint count, guint offset)
 {
   JsonBuilder *builder = json_builder_new ();
 
@@ -202,6 +231,20 @@ build_filter_json (const gchar *query, const gchar *sort, guint count,
 
   add_condition_object (builder, "gameDomainName", CN_NEXUS_GAME_DOMAIN, NULL,
                         FALSE);
+
+  if (category != NULL)
+    {
+      gchar *trimmed_category = g_strstrip (g_strdup (category));
+
+      if (*trimmed_category != '\0')
+        add_condition_object (builder, "categoryName", trimmed_category,
+                              "EQUALS", FALSE);
+
+      g_free (trimmed_category);
+    }
+
+  if (hide_adult)
+    add_bool_condition_object (builder, "adultContent", FALSE, "EQUALS");
 
   if (g_strcmp0 (sort, "trending") == 0)
     {
@@ -294,23 +337,37 @@ build_filter_json (const gchar *query, const gchar *sort, guint count,
 GPtrArray *
 cn_store_search (const gchar *query,
                  const gchar *sort,
+                 const gchar *category,
+                 gboolean hide_adult,
                  guint count,
                  guint offset,
+                 guint *total_count,
                  GError **error)
 {
+  if (total_count != NULL)
+    *total_count = 0;
+
   GPtrArray *mods = g_ptr_array_new_with_free_func (
     (GDestroyNotify) store_mod_free);
   const gchar *field = sort_field (sort);
-  gchar *filter = build_filter_json (query, sort, count, offset);
+  gchar *filter = cn_store_build_search_variables (query, sort, category,
+                                                   hide_adult, count, offset);
   gchar *query_text = g_strdup_printf (
     "query StoreSearch($filter: ModsFilter, $count: Int, $offset: Int) {"
     "  mods(filter: $filter, sort: [{ %s: { direction: DESC } }], "
     "count: $count, offset: $offset) {"
+    "    totalCount"
     "    nodes { modId name summary author version endorsements downloads "
     "      pictureUrl adultContent updatedAt modCategory { name } }"
     "  }"
     "}",
     field);
+
+  g_info ("Nexus store search: query=\"%s\" sort=%s category=%s hide_adult=%s "
+          "count=%u offset=%u",
+          query != NULL ? query : "", sort != NULL ? sort : "downloads",
+          category != NULL && *category != '\0' ? category : "(all)",
+          hide_adult ? "yes" : "no", count, offset);
 
   gchar *body = cn_nexus_graphql (query_text, filter, error);
 
@@ -372,6 +429,16 @@ cn_store_search (const gchar *query,
       return NULL;
     }
 
+  if (total_count != NULL)
+    {
+      gint64 total = int_member (mods_object, "totalCount");
+      total_count[0] = total > 0 ? (guint) total : 0;
+    }
+
+  g_info ("Nexus store result: %u nodes on page, totalCount=%u",
+          json_array_get_length (nodes),
+          total_count != NULL ? *total_count : 0);
+
   for (guint i = 0; i < json_array_get_length (nodes); i++)
     {
       JsonObject *node = json_array_get_object_element (nodes, i);
@@ -405,43 +472,69 @@ cn_store_search (const gchar *query,
 }
 
 GPtrArray *
-cn_store_files (gint64 mod_id, const gchar *api_key, GError **error)
+cn_store_parse_files_json (gint64 mod_id, const gchar *body, GError **error)
 {
   GPtrArray *files = g_ptr_array_new_with_free_func (
     (GDestroyNotify) store_file_free);
-  gchar *path = g_strdup_printf (
-    "games/%s/mods/%" G_GINT64_FORMAT "/files.json",
-    CN_NEXUS_GAME_DOMAIN, mod_id);
-  gchar *body = cn_nexus_api_get (path, api_key, error);
-
-  g_free (path);
-
-  if (body == NULL)
-    {
-      g_ptr_array_free (files, TRUE);
-      return NULL;
-    }
-
   JsonParser *parser = json_parser_new ();
 
-  if (!json_parser_load_from_data (parser, body, -1, error))
+  if (body == NULL || !json_parser_load_from_data (parser, body, -1, error))
     {
-      g_free (body);
+      g_warning ("Nexus: file list JSON parse failed for mod %"
+                 G_GINT64_FORMAT, mod_id);
       g_object_unref (parser);
       g_ptr_array_free (files, TRUE);
       return NULL;
     }
 
-  g_free (body);
-
   JsonNode *root = json_parser_get_root (parser);
-  JsonArray *array = root != NULL && JSON_NODE_HOLDS_ARRAY (root)
-                       ? json_node_get_array (root) : NULL;
+  JsonArray *array = NULL;
+
+  if (root != NULL && JSON_NODE_HOLDS_ARRAY (root))
+    array = json_node_get_array (root);
+  else if (root != NULL && JSON_NODE_HOLDS_OBJECT (root))
+    {
+      JsonObject *obj = json_node_get_object (root);
+      JsonArray *member = array_member (obj, "files");
+
+      if (member != NULL)
+        array = member;
+    }
 
   if (array == NULL)
     {
-      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                           "Nexus returned an invalid file list");
+      const gchar *kind = "unknown";
+      gchar *msg = NULL;
+
+      if (root != NULL && JSON_NODE_HOLDS_OBJECT (root))
+        {
+          kind = "object";
+          JsonObject *obj = json_node_get_object (root);
+          msg = string_member (obj, "message");
+
+          if (msg == NULL)
+            msg = string_member (obj, "error");
+        }
+      else if (root != NULL && JSON_NODE_HOLDS_ARRAY (root))
+        kind = "array";
+      else if (root != NULL && JSON_NODE_HOLDS_VALUE (root))
+        kind = "value";
+
+      g_warning ("Nexus: invalid file list response for mod %"
+                 G_GINT64_FORMAT " (kind=%s)%s%s", mod_id, kind,
+                 msg != NULL ? ": " : "", msg != NULL ? msg : "");
+
+      if (msg != NULL)
+        g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                     "Nexus returned an invalid file list for mod %"
+                     G_GINT64_FORMAT ": %s", mod_id, msg);
+      else
+        g_set_error (error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
+                     "Nexus returned an invalid file list for mod %"
+                     G_GINT64_FORMAT " (unexpected %s response)",
+                     mod_id, kind);
+
+      g_free (msg);
       g_object_unref (parser);
       g_ptr_array_free (files, TRUE);
       return NULL;
@@ -455,7 +548,6 @@ cn_store_files (gint64 mod_id, const gchar *api_key, GError **error)
         continue;
 
       CnStoreFile *file = g_new0 (CnStoreFile, 1);
-
       file->file_id = int_member (node, "file_id");
       file->name = string_member (node, "name");
       file->version = string_member (node, "version");
@@ -463,7 +555,13 @@ cn_store_files (gint64 mod_id, const gchar *api_key, GError **error)
       file->file_name = string_member (node, "file_name");
       file->uploaded = int_member (node, "uploaded_timestamp");
       file->primary = bool_member (node, "is_primary");
-      file->size = (guint64) int_member (node, "size") * 1024;
+
+      gint64 size_kb = int_member (node, "size_kb");
+
+      if (size_kb > 0)
+        file->size = (guint64) size_kb * 1024;
+      else
+        file->size = (guint64) int_member (node, "size");
 
       if (file->file_id > 0)
         g_ptr_array_add (files, file);
@@ -472,6 +570,31 @@ cn_store_files (gint64 mod_id, const gchar *api_key, GError **error)
     }
 
   g_object_unref (parser);
+  g_info ("Nexus: mod %" G_GINT64_FORMAT " has %u files", mod_id,
+          files->len);
+  return files;
+}
+
+GPtrArray *
+cn_store_files (gint64 mod_id, const gchar *api_key, GError **error)
+{
+  gchar *path = g_strdup_printf (
+    "games/%s/mods/%" G_GINT64_FORMAT "/files.json",
+    CN_NEXUS_GAME_DOMAIN, mod_id);
+  g_info ("Nexus: fetching file list for mod %" G_GINT64_FORMAT, mod_id);
+  GError *local = NULL;
+  gchar *body = cn_nexus_api_get (path, api_key, &local);
+  g_free (path);
+  if (body == NULL)
+    {
+      g_warning ("Nexus: file list request failed for mod %" G_GINT64_FORMAT ": %s",
+                 mod_id, local ? local->message : "unknown error");
+      g_propagate_error (error, local);
+      return NULL;
+    }
+
+  GPtrArray *files = cn_store_parse_files_json (mod_id, body, error);
+  g_free (body);
   return files;
 }
 
@@ -526,16 +649,13 @@ cn_store_choose_file (GPtrArray *files)
 }
 
 static gchar *
-safe_download_name (CnStoreFile *file, gint64 mod_id)
+sanitize_download_name (const gchar *source, gint64 mod_id, gint64 file_id)
 {
-  const gchar *source = file->file_name != NULL && *file->file_name != '\0'
-                          ? file->file_name : file->name;
-  gchar *base = source != NULL ? g_path_get_basename (source) : NULL;
   GString *out = g_string_new (NULL);
 
-  if (base != NULL)
+  if (source != NULL)
     {
-      for (const gchar *p = base; *p != '\0'; p++)
+      for (const gchar *p = source; *p != '\0'; p++)
         {
           if (*p == '/' || *p == '\\' || *p == ':' || g_ascii_iscntrl (*p))
             g_string_append_c (out, '_');
@@ -544,8 +664,6 @@ safe_download_name (CnStoreFile *file, gint64 mod_id)
         }
     }
 
-  g_free (base);
-
   gchar *name = g_string_free (out, FALSE);
 
   if (*name == '\0')
@@ -553,10 +671,82 @@ safe_download_name (CnStoreFile *file, gint64 mod_id)
       g_free (name);
       name = g_strdup_printf ("nexus-%" G_GINT64_FORMAT "-%"
                               G_GINT64_FORMAT ".archive",
-                              mod_id, file->file_id);
+                              mod_id, file_id);
     }
 
   return name;
+}
+
+static gchar *
+safe_download_name (CnStoreFile *file, gint64 mod_id)
+{
+  const gchar *source = file->file_name != NULL && *file->file_name != '\0'
+                          ? file->file_name : file->name;
+  gchar *base = source != NULL ? g_path_get_basename (source) : NULL;
+  gchar *name = sanitize_download_name (base, mod_id, file->file_id);
+
+  g_free (base);
+  return name;
+}
+
+static gchar *
+name_from_link (const gchar *link, gint64 mod_id, gint64 file_id)
+{
+  GError *parse_error = NULL;
+  GUri *uri = g_uri_parse (link, G_URI_FLAGS_NONE, &parse_error);
+  g_clear_error (&parse_error);
+
+  gchar *base = NULL;
+
+  if (uri != NULL)
+    {
+      const gchar *path = g_uri_get_path (uri);
+      gchar *raw = path != NULL ? g_path_get_basename (path) : NULL;
+      base = raw != NULL ? g_uri_unescape_string (raw, NULL) : NULL;
+      g_free (raw);
+      g_uri_unref (uri);
+    }
+
+  gchar *name = sanitize_download_name (base, mod_id, file_id);
+  g_free (base);
+  return name;
+}
+
+/* Turn Nexus's "Premium is required" 403 into a dedicated error code so the
+ * UI can switch to the browser/nxm:// handoff instead of showing a failure. */
+static gchar *
+request_download_link (gint64 mod_id,
+                       gint64 file_id,
+                       const gchar *api_key,
+                       const gchar *key,
+                       gint64 expires,
+                       GError **error)
+{
+  gchar *link = cn_nexus_download_link_auth (mod_id, file_id,
+                                             api_key != NULL && *api_key != '\0'
+                                               ? api_key : NULL,
+                                             key, expires, error);
+
+  if (link != NULL || error == NULL || *error == NULL)
+    return link;
+
+  gchar *lower = g_ascii_strdown ((*error)->message, -1);
+  gboolean needs_premium = strstr (lower, "403") != NULL ||
+                           strstr (lower, "premium") != NULL ||
+                           strstr (lower, "permission") != NULL;
+
+  g_free (lower);
+
+  if (needs_premium)
+    {
+      g_clear_error (error);
+      g_set_error_literal (
+        error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
+        "Nexus requires a Premium account (or a fresh nxm:// download link) "
+        "for direct downloads");
+    }
+
+  return NULL;
 }
 
 typedef struct
@@ -580,6 +770,86 @@ report (CnStoreProgressFunc progress, gpointer user_data, const gchar *stage)
 {
   if (progress != NULL)
     progress (stage, 0, 0, user_data);
+}
+
+static gboolean
+install_from_link (gint64 mod_id,
+                   gint64 file_id,
+                   const gchar *link,
+                   gchar *archive_name,
+                   const gchar *display_name,
+                   const gchar *author,
+                   const gchar *version,
+                   const gchar *fallback_version,
+                   const gchar *mods_dir,
+                   const gchar *downloads_dir,
+                   const gchar *chosen_label,
+                   CnStoreProgressFunc progress,
+                   gpointer user_data,
+                   gchar **installed_path,
+                   gchar **chosen_file,
+                   GError **error)
+{
+  gchar *archive = g_build_filename (downloads_dir, archive_name, NULL);
+
+  if (g_mkdir_with_parents (downloads_dir, 0755) != 0)
+    {
+      g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+                   "Cannot create '%s'", downloads_dir);
+      g_free (archive);
+      return FALSE;
+    }
+
+  /* A previous interrupted attempt may have left a complete or partial
+   * archive. Start fresh so a corrupt partial never reaches the installer. */
+  if (g_file_test (archive, G_FILE_TEST_EXISTS))
+    g_remove (archive);
+
+  ProgressBridge bridge = {
+    .stage = "Downloading the archive…",
+    .progress = progress,
+    .user_data = user_data,
+  };
+
+  report (progress, user_data, bridge.stage);
+  g_info ("Store: downloading %s from %s", archive_name,
+          link != NULL ? "Nexus CDN" : "(no link)");
+
+  gboolean downloaded = cn_download_file (link, archive, NULL, download_progress,
+                                          &bridge, error);
+
+  if (!downloaded)
+    {
+      g_free (archive);
+      return FALSE;
+    }
+
+  report (progress, user_data, "Extracting and installing…");
+
+  const gchar *effective_version = version != NULL && *version != '\0'
+                                     ? version : fallback_version;
+  CnArchiveIdentity identity = {
+    .mod_id = mod_id,
+    .file_id = file_id,
+    .name = display_name,
+    .nexus_name = display_name,
+    .version = effective_version,
+    .author = author,
+  };
+
+  gboolean installed = cn_archive_install_ex (archive, mods_dir, &identity,
+                                              TRUE, installed_path, error);
+
+  if (installed && chosen_file != NULL)
+    *chosen_file = g_strdup (chosen_label != NULL && *chosen_label != '\0'
+                               ? chosen_label : archive_name);
+
+  g_info ("Store: installed mod %" G_GINT64_FORMAT " file %"
+          G_GINT64_FORMAT " archive=%s result=%s",
+          mod_id, file_id, archive_name, installed ? "ok" : "failed");
+
+  g_free (archive);
+  return installed;
 }
 
 gboolean
@@ -636,9 +906,8 @@ cn_store_install (gint64 mod_id,
   report (progress, user_data, stage);
   g_free (stage);
 
-  gchar *link = cn_nexus_download_link_auth (
-    mod_id, file->file_id,
-    api_key != NULL && *api_key != '\0' ? api_key : NULL, NULL, 0, error);
+  gchar *link = request_download_link (mod_id, file->file_id, api_key, NULL, 0,
+                                       error);
 
   if (link == NULL)
     {
@@ -647,65 +916,66 @@ cn_store_install (gint64 mod_id,
     }
 
   gchar *name = safe_download_name (file, mod_id);
-  gchar *archive = g_build_filename (downloads_dir, name, NULL);
-
-  if (g_mkdir_with_parents (downloads_dir, 0755) != 0)
-    {
-      g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
-                   "Cannot create '%s'", downloads_dir);
-      g_free (archive);
-      g_free (name);
-      g_free (link);
-      cn_store_files_free (files);
-      return FALSE;
-    }
-
-  /* A previous interrupted attempt may have left a complete or partial
-   * archive. Start fresh so a corrupt partial never reaches the installer. */
-  if (g_file_test (archive, G_FILE_TEST_EXISTS))
-    g_remove (archive);
-
-  ProgressBridge bridge = {
-    .stage = "Downloading the archive…",
-    .progress = progress,
-    .user_data = user_data,
-  };
-
-  report (progress, user_data, bridge.stage);
-
-  gboolean downloaded = cn_download_file (link, archive, NULL, download_progress,
-                                          &bridge, error);
+  gboolean installed = install_from_link (
+    mod_id, file->file_id, link, name, display_name, author, version,
+    file->version, mods_dir, downloads_dir, file->name, progress, user_data,
+    installed_path, chosen_file, error);
 
   g_free (link);
+  g_free (name);
+  cn_store_files_free (files);
+  return installed;
+}
 
-  if (!downloaded)
+gboolean
+cn_store_install_nxm (gint64 mod_id,
+                      gint64 file_id,
+                      const gchar *display_name,
+                      const gchar *author,
+                      const gchar *version,
+                      const gchar *mods_dir,
+                      const gchar *downloads_dir,
+                      const gchar *api_key,
+                      const gchar *key,
+                      gint64 expires,
+                      CnStoreProgressFunc progress,
+                      gpointer user_data,
+                      gchar **installed_path,
+                      gchar **chosen_file,
+                      GError **error)
+{
+  if (installed_path != NULL)
+    *installed_path = NULL;
+
+  if (chosen_file != NULL)
+    *chosen_file = NULL;
+
+  if (mod_id <= 0 || file_id <= 0 || mods_dir == NULL || downloads_dir == NULL)
     {
-      g_free (archive);
-      g_free (name);
-      cn_store_files_free (files);
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                           "A mod id, file id, mods folder and downloads "
+                           "folder are required");
       return FALSE;
     }
 
-  report (progress, user_data, "Extracting and installing…");
+  report (progress, user_data, "Requesting a Nexus download link…");
 
-  CnArchiveIdentity identity = {
-    .mod_id = mod_id,
-    .file_id = file->file_id,
-    .name = display_name,
-    .nexus_name = display_name,
-    .version = version != NULL && *version != '\0' ? version : file->version,
-    .author = author,
-  };
+  gchar *link = request_download_link (mod_id, file_id, api_key, key, expires,
+                                       error);
 
-  gboolean installed = cn_archive_install (archive, mods_dir, &identity,
-                                           installed_path, error);
+  if (link == NULL)
+    return FALSE;
 
-  if (installed && chosen_file != NULL)
-    *chosen_file = g_strdup (file->name != NULL ? file->name : name);
+  gchar *archive_name = name_from_link (link, mod_id, file_id);
+  gboolean installed = install_from_link (
+    mod_id, file_id, link, archive_name,
+    display_name != NULL && *display_name != '\0' ? display_name
+                                                  : archive_name,
+    author, version, NULL, mods_dir, downloads_dir, archive_name, progress,
+    user_data, installed_path, chosen_file, error);
 
-  g_free (archive);
-  g_free (name);
-  cn_store_files_free (files);
+  g_free (link);
+  g_free (archive_name);
   return installed;
 }
 

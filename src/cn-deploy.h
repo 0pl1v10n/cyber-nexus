@@ -48,3 +48,20 @@ gboolean cn_deployment_verify (const gchar *game_path,
 /* Remove only files listed in the journal, prune empty directories, and
  * delete the journal. */
 gboolean cn_deployment_undeploy (const gchar *game_path, GError **error);
+
+/* Merge one mod folder into the game's deployment journal without disturbing
+ * files already deployed from other mods. Files that are already deployed with
+ * identical content are skipped; conflicting journalled paths and unmanaged
+ * game files are refused. @added and @skipped (optional) report file counts. */
+gboolean cn_deployment_import_mod (const gchar *game_path,
+                                   const gchar *source_root,
+                                   guint *added,
+                                   guint *skipped,
+                                   GError **error);
+
+/* Remove journalled files whose source lives inside @source_root (used when a
+ * single mod is uninstalled while the game is deployed). Rewrites the journal,
+ * deleting it when no files remain. */
+gboolean cn_deployment_remove_source (const gchar *game_path,
+                                      const gchar *source_root,
+                                      GError **error);

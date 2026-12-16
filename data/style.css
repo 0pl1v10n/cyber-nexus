@@ -94,6 +94,9 @@ headerbar .title {
   color: #ffffff;
   padding: 7px;
 }
+.cn-brand-logo {
+  border-radius: 10px;
+}
 
 .cn-brand {
   font-size: 17px;

@@ -445,6 +445,55 @@ same_file (const gchar *path, const gchar *sha256, gint64 size)
   return equal;
 }
 
+static gboolean
+stage_and_link_files (CnDeployment *deployment,
+                      const gchar *game_path,
+                      GError **error)
+{
+  gchar *staging_root = cn_deploy_staging_root (game_path);
+  gchar *staging_files = g_build_filename (staging_root, "files", NULL);
+  gboolean ok = TRUE;
+
+  for (guint i = 0; i < deployment->files->len && ok; i++)
+    {
+      CnDeployFile *file = g_ptr_array_index (deployment->files, i);
+      gchar *target = g_build_filename (game_path, file->relative, NULL);
+      gchar *staged = g_build_filename (staging_files, file->relative, NULL);
+
+      if (g_file_test (target, G_FILE_TEST_EXISTS))
+        {
+          /* Already present with matching content (pre-flight verified). */
+        }
+      else if (!ensure_parent (target, error) || !ensure_parent (staged, error))
+        {
+          ok = FALSE;
+        }
+      else
+        {
+          if (g_file_test (staged, G_FILE_TEST_EXISTS) &&
+              !same_file (staged, file->sha256, file->size))
+            g_remove (staged);
+
+          if (!g_file_test (staged, G_FILE_TEST_EXISTS) &&
+              !link_or_copy (file->source, staged, error))
+            {
+              ok = FALSE;
+            }
+          else if (!link_or_copy (staged, target, error))
+            {
+              ok = FALSE;
+            }
+        }
+
+      g_free (staged);
+      g_free (target);
+    }
+
+  g_free (staging_files);
+  g_free (staging_root);
+  return ok;
+}
+
 gboolean
 cn_deployment_apply (CnDeployment *deployment,
                      const gchar *game_path,
@@ -510,48 +559,151 @@ cn_deployment_apply (CnDeployment *deployment,
       return FALSE;
     }
 
-  gchar *staging_root = cn_deploy_staging_root (game_path);
-  gchar *staging_files = g_build_filename (staging_root, "files", NULL);
+  if (ok)
+    ok = stage_and_link_files (deployment, game_path, error);
 
-  for (guint i = 0; i < deployment->files->len && ok; i++)
+  g_free (journal_path);
+
+  return ok;
+}
+
+gboolean
+cn_deployment_import_mod (const gchar *game_path,
+                          const gchar *source_root,
+                          guint *added_out,
+                          guint *skipped_out,
+                          GError **error)
+{
+  if (added_out != NULL)
+    *added_out = 0;
+
+  if (skipped_out != NULL)
+    *skipped_out = 0;
+
+  if (game_path == NULL || source_root == NULL)
     {
-      CnDeployFile *file = g_ptr_array_index (deployment->files, i);
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                           "Game path and mod folder are required");
+      return FALSE;
+    }
+
+  CnDeployment *additions = cn_deployment_new ();
+
+  if (!cn_deployment_add_tree (additions, source_root, error))
+    {
+      cn_deployment_free (additions);
+      return FALSE;
+    }
+
+  if (additions->files->len == 0)
+    {
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                           "The mod folder has no deployable files");
+      cn_deployment_free (additions);
+      return FALSE;
+    }
+
+  gchar *journal_path = cn_deploy_journal_path (game_path);
+  CnDeployment *deployment = NULL;
+
+  if (g_file_test (journal_path, G_FILE_TEST_IS_REGULAR))
+    {
+      deployment = load_journal (journal_path, error);
+
+      if (deployment == NULL)
+        {
+          cn_deployment_free (additions);
+          g_free (journal_path);
+          return FALSE;
+        }
+    }
+  else
+    {
+      deployment = cn_deployment_new ();
+    }
+
+  gboolean ok = TRUE;
+  guint added = 0;
+  guint skipped = 0;
+
+  for (guint i = 0; i < additions->files->len && ok; i++)
+    {
+      CnDeployFile *file = g_ptr_array_index (additions->files, i);
+      CnDeployFile *existing = find_relative (deployment, file->relative);
+
+      if (existing != NULL)
+        {
+          if (g_strcmp0 (existing->sha256, file->sha256) != 0)
+            {
+              g_set_error (
+                error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                "Deploying '%s' would conflict with an already deployed file",
+                file->relative);
+              ok = FALSE;
+            }
+          else
+            {
+              skipped++;
+            }
+
+          continue;
+        }
+
       gchar *target = g_build_filename (game_path, file->relative, NULL);
-      gchar *staged = g_build_filename (staging_files, file->relative, NULL);
 
       if (g_file_test (target, G_FILE_TEST_EXISTS))
         {
-          /* Already present with matching content (pre-flight verified). */
-        }
-      else if (!ensure_parent (target, error) || !ensure_parent (staged, error))
-        {
-          ok = FALSE;
+          if (!same_file (target, file->sha256, file->size))
+            {
+              g_set_error (
+                error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                "Refusing to overwrite unmanaged game file '%s'", target);
+              ok = FALSE;
+            }
+          else
+            {
+              file->own = FALSE;
+            }
         }
       else
         {
-          if (g_file_test (staged, G_FILE_TEST_EXISTS) &&
-              !same_file (staged, file->sha256, file->size))
-            g_remove (staged);
-
-          if (!g_file_test (staged, G_FILE_TEST_EXISTS) &&
-              !link_or_copy (file->source, staged, error))
-            {
-              ok = FALSE;
-            }
-          else if (!link_or_copy (staged, target, error))
-            {
-              ok = FALSE;
-            }
+          file->own = TRUE;
         }
 
-      g_free (staged);
       g_free (target);
+
+      if (!ok)
+        break;
+
+      /* Transfer ownership from the temporary list to the journal. */
+      g_ptr_array_index (additions->files, i) = NULL;
+      g_ptr_array_add (deployment->files, file);
+      added++;
     }
 
-  g_free (staging_files);
-  g_free (staging_root);
-  g_free (journal_path);
+  if (ok && added > 0)
+    {
+      g_ptr_array_sort (deployment->files, file_compare);
 
+      if (!write_journal (deployment, game_path, journal_path, error))
+        ok = FALSE;
+      else
+        ok = stage_and_link_files (deployment, game_path, error);
+    }
+
+  if (ok)
+    {
+      if (added_out != NULL)
+        *added_out = added;
+      if (skipped_out != NULL)
+        *skipped_out = skipped;
+      g_info ("Imported %s into deployment: %u new files, %u already present",
+              source_root, added, skipped);
+    }
+
+  cn_deployment_free (additions);
+  cn_deployment_free (deployment);
+  g_free (journal_path);
   return ok;
 }
 
@@ -619,6 +771,105 @@ prune_empty_parents (const gchar *path, const gchar *stop)
     }
 
   g_free (directory);
+}
+
+static gboolean
+path_is_within (const gchar *path, const gchar *root)
+{
+  if (path == NULL || root == NULL)
+    return FALSE;
+
+  gchar *canonical_path = g_canonicalize_filename (path, NULL);
+  gchar *canonical_root = g_canonicalize_filename (root, NULL);
+  gsize root_len = strlen (canonical_root);
+  gboolean inside = root_len > 0 &&
+                    g_str_has_prefix (canonical_path, canonical_root) &&
+                    (canonical_path[root_len] == '\0' ||
+                     canonical_path[root_len] == G_DIR_SEPARATOR);
+
+  g_free (canonical_path);
+  g_free (canonical_root);
+  return inside;
+}
+
+gboolean
+cn_deployment_remove_source (const gchar *game_path,
+                             const gchar *source_root,
+                             GError **error)
+{
+  if (game_path == NULL || source_root == NULL)
+    {
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                           "Game path and mod folder are required");
+      return FALSE;
+    }
+
+  gchar *journal_path = cn_deploy_journal_path (game_path);
+  CnDeployment *deployment = load_journal (journal_path, error);
+
+  if (deployment == NULL)
+    {
+      g_free (journal_path);
+      return FALSE;
+    }
+
+  gchar *staging_root = cn_deploy_staging_root (game_path);
+  gchar *staging_files = g_build_filename (staging_root, "files", NULL);
+  CnDeployment *remaining = cn_deployment_new ();
+  gboolean ok = TRUE;
+  guint removed = 0;
+
+  for (guint i = 0; i < deployment->files->len; i++)
+    {
+      CnDeployFile *file = g_ptr_array_index (deployment->files, i);
+
+      if (!path_is_within (file->source, source_root))
+        {
+          g_ptr_array_add (remaining->files, file);
+          g_ptr_array_index (deployment->files, i) = NULL;
+          continue;
+        }
+
+      gchar *target = g_build_filename (game_path, file->relative, NULL);
+      gchar *staged = g_build_filename (staging_files, file->relative, NULL);
+
+      if (file->own && g_file_test (target, G_FILE_TEST_IS_REGULAR) &&
+          g_remove (target) != 0)
+        {
+          g_set_error (error, G_IO_ERROR, g_io_error_from_errno (errno),
+                       "Cannot remove '%s'", target);
+          ok = FALSE;
+        }
+
+      if (g_file_test (staged, G_FILE_TEST_IS_REGULAR))
+        g_remove (staged);
+
+      if (file->own)
+        prune_empty_parents (target, game_path);
+      prune_empty_parents (staged, staging_files);
+
+      g_free (staged);
+      g_free (target);
+      removed++;
+    }
+
+  if (ok)
+    {
+      if (remaining->files->len == 0)
+        g_remove (journal_path);
+      else if (removed > 0)
+        ok = write_journal (remaining, game_path, journal_path, error);
+    }
+
+  if (ok)
+    g_info ("Removed %u journalled files for %s", removed, source_root);
+
+  cn_deployment_free (remaining);
+  cn_deployment_free (deployment);
+  g_free (staging_files);
+  g_free (staging_root);
+  g_free (journal_path);
+  return ok;
 }
 
 gboolean

@@ -23,6 +23,23 @@
     </p>
   </description>
   <releases>
+    <release version="0.1.4" date="2026-12-17">
+      <description>
+        <p>Page-by-page store browsing and reliable direct mod imports.</p>
+        <ul>
+          <li>Browse the Nexus store page by page with Previous/Next and a configurable page size.</li>
+          <li>Search, sort, category, and hide-18+ filters sent to the Nexus catalogue.</li>
+          <li>Fixed parsing of wrapped Nexus files.json responses.</li>
+          <li>Store installs download, install, and import into Cyberpunk through the deployment journal.</li>
+          <li>Free accounts resolve nxm:// links on a worker thread and import the result directly.</li>
+          <li>Uninstalling a deployed store mod removes its journalled game files safely.</li>
+          <li>Scans the Cyberpunk install (REDmod, CET, RED4EXT, archive, tweaks, scripts, input, audioware) and Amethyst folders.</li>
+          <li>Settings button in the header, with path, store, and update-check preferences.</li>
+          <li>New app logo shown in the sidebar and window icon.</li>
+          <li>Comprehensive action logging and expanded unit tests.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.3" date="2026-12-15">
       <description>
         <p>Focused polish and diagnostics for the Nexus store.</p>

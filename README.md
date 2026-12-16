@@ -10,12 +10,13 @@ This is an early but working prototype. It currently:
 
 - Detects the Steam library and the Cyberpunk 2077 install (`appmanifest_1091500.acf`)
 - Reads and displays the installed Steam `buildid`
-- Owns its mod library at `~/.local/share/cyber-nexus/mods`
-  (`CYBER_NEXUS_MODS_DIR` overrides it); other managers' folders are never
-  used implicitly. To reuse an existing collection, copy its per-mod folders
-  into this library (or drop archives onto the Files page); the source is
-  never modified.
-- Scans mod folders for `meta.ini` and lists name/author/version/source/size
+- Owns its managed mod library (`<Steam library>/cyber-nexus-mods` or
+  `~/.local/share/cyber-nexus/mods`; `CYBER_NEXUS_MODS_DIR` or Settings
+  overrides it) and shows name/author/version/source/size for every mod
+- Scans the whole Cyberpunk Steam directory read-only (REDmod `mods`, CET,
+  RED4EXT plugins, `archive/pc/mod`, `r6/tweaks`, `r6/scripts`, `r6/input`,
+  `r6/audioware`, and loose top-level mod DLLs) plus Amethyst's staging and
+  config folders without modifying them
 - Marks user-supplied personal-overlay folders (default prefix `Sky0_`) separately
 - Loads and validates the pack manifest (`pack/pack.json`): schema, groups,
   unknown dependencies, and dependency cycles
@@ -34,22 +35,34 @@ This is an early but working prototype. It currently:
 - Merges the local overlay into the public pack for display and deployment
 - Installs mod archives safely (zip/7z/rar/tar), rejecting traversal, links,
   and device nodes, with FOMOD defaults and `meta.ini` metadata
-- Browses the Nexus catalogue anonymously in the Store page (search, sort,
-  popular/new/trending), marks installed mods, and uninstalls only folders
-  whose `meta.ini` reports the matching Nexus mod id
-- Installs the newest main file from a Nexus mod in one click for Premium
-  accounts (direct CDN download with resume), and uses the browser `nxm://`
-  handoff for free accounts
+- Gates the Nexus store behind sign-in (OAuth or a personal API key, shown
+  with the green “NEXUS · SIGNED IN” pill) and browses unlimited pages of
+  Nexus-style thumbnail cards with search, sort (downloads, trending, updated,
+  newest), category, and hide-18+ filters, Previous/Next paging, and a
+  configurable page size; each page replaces and unloads the previous one
+- Installs the newest main file from the Nexus store in one click, downloads
+  it with resume, installs it into the library, and imports it directly into
+  Cyberpunk through the conflict-checked deployment journal; free accounts use
+  Nexus's browser `nxm://` handoff, which Cyber Nexus resolves, downloads,
+  installs, and imports on a worker thread
+- Uninstalls store mods by matching `meta.ini` mod id, removing their
+  journalled game files first when deployed and never touching unmanaged files
 - Signs in to Nexus with OAuth 2.0 + PKCE, stores tokens in libsecret, and
   downloads files with HTTP Range resume
+- Adds a header Settings button and Settings page for Nexus account settings,
+  mod library / downloads / Amethyst paths, store page size and hide-18+
+  default, and automatic update checks
 - Checks the installed build against Steam's public build, pinned mod versions
   on Nexus, the curated pack source, and GitHub releases for Cyber Nexus
   itself, with an automatic app-update check at startup and a reminder when a
   newer release exists
-- Shows a pack-first UI: branded sidebar navigation, a Play hero, dashboard
-  status tiles, a Mods page with per-mod on-disk status and a Nexus right-click
-  menu, a searchable Files page with drag-and-drop archive import, playstyle
-  switching, provider cards with connect links, and update panels
+- Shows a pack-first UI: branded sidebar with the new Cyber Nexus logo, a Play
+  hero, dashboard status tiles, a Mods page with per-mod on-disk status and a
+  Nexus right-click menu, a searchable Files page with drag-and-drop archive
+  import, playstyle switching, provider cards with connect links, and update
+  panels
+- Writes a rotating diagnostic log with every UI action, network/store
+  request, deployment step, and fatal-signal backtrace
 
 Not implemented yet: full provider launch/install flows (the adapters, detection,
 and connect links exist) and server browsing.
@@ -61,8 +74,9 @@ meson test -C build
 ```
 
 `unit-tests` covers the pack loader/validator, dependency resolution,
-provider table, overlay hashing, selection persistence, version compare, and
-pack-mod to folder matching. `ui-smoke` builds the real window, asserts that
+provider table, overlay hashing, selection persistence, version compare,
+pack-mod to folder matching, settings round-trips, deployment import/remove,
+store search filter JSON and files.json parsing, and source scanning. `ui-smoke` builds the real window, asserts that
 its widget tree is mapped (catching the GTK3 “presented but empty” class of
 bug), and can render a page to a PNG for visual inspection:
 
@@ -237,11 +251,17 @@ Environment variables:
 | `CYBER_NEXUS_LOCAL_PREFIXES` | Comma-separated folder prefixes treated as a personal overlay (default `Sky0_`) |
 | `CYBER_NEXUS_PACK_FILE` | Explicit pack manifest path |
 | `CYBER_NEXUS_STYLE_FILE` | Explicit stylesheet path (development) |
+| `CYBER_NEXUS_LOG_FILE` | Explicit diagnostic log path (default `$XDG_STATE_HOME/cyber-nexus/cyber-nexus.log`) |
+| `CYBER_NEXUS_NO_UPDATE_CHECK` | Disable automatic app-update checks |
+| `CYBER_NEXUS_SETTINGS_FILE` | Explicit settings INI path (development/tests) |
+| `CYBER_NEXUS_ICON_FILE` | Explicit PNG app logo path (development) |
 | `STEAM_ROOT` | Override Steam root detection |
 
-Settings (`~/.config/cyber-nexus/settings.ini`) hold the Nexus OAuth client id,
-the optional API key, the pack source URL, and the GitHub update repository.
-Nexus tokens are stored in the system keyring when available.
+Settings (`~/.config/cyber-nexus/settings.ini`, editable in the app's Settings
+page) hold the Nexus OAuth client id and optional API key, the pack source URL,
+the GitHub update repository, optional mod library / downloads / Amethyst
+paths, the store page size, the hide-18+ default, and the automatic update
+check toggle. Nexus tokens are stored in the system keyring when available.
 
 ## Layout
 

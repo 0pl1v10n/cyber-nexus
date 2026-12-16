@@ -6,12 +6,14 @@
 
 #include "cn-archive.h"
 #include "cn-deps.h"
+#include "cn-deploy.h"
 #include "cn-install.h"
 #include "cn-mods.h"
 #include "cn-overlay.h"
 #include "cn-pack.h"
 #include "cn-provider.h"
 #include "cn-selection.h"
+#include "cn-settings.h"
 #include "cn-store.h"
 #include "cn-updates.h"
 
@@ -335,6 +337,456 @@ test_store_choose_file (void)
   g_ptr_array_free (files, TRUE);
 }
 
+
+static void
+test_settings_roundtrip (void)
+{
+  gchar *root = g_dir_make_tmp ("cn-test-settings-XXXXXX", NULL);
+  g_assert_nonnull (root);
+
+  gchar *path = g_build_filename (root, "settings.ini", NULL);
+  gchar *old_override = g_strdup (g_getenv ("CYBER_NEXUS_SETTINGS_FILE"));
+  g_setenv ("CYBER_NEXUS_SETTINGS_FILE", path, TRUE);
+
+  GError *error = NULL;
+  CnSettings *defaults = cn_settings_load ();
+  g_assert_no_error (error);
+  g_assert_nonnull (defaults);
+  g_assert_cmpuint (defaults->store_page_size, ==,
+                    CN_SETTINGS_DEFAULT_STORE_PAGE_SIZE);
+  g_assert_true (defaults->hide_adult);
+  g_assert_true (defaults->auto_update_check);
+  cn_settings_free (defaults);
+
+  g_assert_true (write_text (
+    path,
+    "[account]\n"
+    "api_key=  test-key-123  \n"
+    "\n[store]\n"
+    "store_page_size=999\n"
+    "hide_adult=no\n"
+    "\n[behavior]\n"
+    "auto_update_check=off\n"));
+  CnSettings *loaded = cn_settings_load ();
+  g_assert_cmpstr (loaded->api_key, ==, "test-key-123");
+  g_assert_cmpuint (loaded->store_page_size, ==,
+                    CN_SETTINGS_MAX_STORE_PAGE_SIZE);
+  g_assert_false (loaded->hide_adult);
+  g_assert_false (loaded->auto_update_check);
+  cn_settings_free (loaded);
+
+  CnSettings *saved = cn_settings_load ();
+  g_free (saved->client_id);
+  saved->client_id = g_strdup ("client-abc");
+  g_free (saved->mods_dir);
+  saved->mods_dir = g_strdup ("/tmp/mods");
+  g_free (saved->downloads_dir);
+  saved->downloads_dir = g_strdup ("/tmp/downloads");
+  g_free (saved->amethyst_dir);
+  saved->amethyst_dir = g_strdup ("/tmp/amethyst");
+  saved->store_page_size = 36;
+  saved->hide_adult = FALSE;
+  saved->auto_update_check = FALSE;
+
+  g_assert_true (cn_settings_save (saved, &error));
+  g_assert_no_error (error);
+  cn_settings_free (saved);
+
+  CnSettings *reloaded = cn_settings_load ();
+  g_assert_cmpstr (reloaded->client_id, ==, "client-abc");
+  g_assert_cmpstr (reloaded->api_key, ==, "test-key-123");
+  g_assert_cmpstr (reloaded->mods_dir, ==, "/tmp/mods");
+  g_assert_cmpstr (reloaded->downloads_dir, ==, "/tmp/downloads");
+  g_assert_cmpstr (reloaded->amethyst_dir, ==, "/tmp/amethyst");
+  g_assert_cmpuint (reloaded->store_page_size, ==, 36);
+  g_assert_false (reloaded->hide_adult);
+  g_assert_false (reloaded->auto_update_check);
+  cn_settings_free (reloaded);
+
+  if (old_override != NULL)
+    g_setenv ("CYBER_NEXUS_SETTINGS_FILE", old_override, TRUE);
+  else
+    g_unsetenv ("CYBER_NEXUS_SETTINGS_FILE");
+
+  g_free (old_override);
+  cn_remove_tree (root);
+  g_free (path);
+  g_free (root);
+}
+
+static void
+test_deployment_import_remove (void)
+{
+  gchar *root = g_dir_make_tmp ("cn-test-deploy-XXXXXX", NULL);
+  g_assert_nonnull (root);
+
+  gchar *game = g_build_filename (root, "game", NULL);
+  gchar *library = g_build_filename (root, "mods", NULL);
+  gchar *mod1 = g_build_filename (library, "ModOne", NULL);
+  gchar *mod2 = g_build_filename (library, "ModTwo", NULL);
+  gchar *mod3 = g_build_filename (library, "ModConflict", NULL);
+  gchar *mod4 = g_build_filename (library, "ModUnmanaged", NULL);
+  gchar *file1 = g_build_filename (mod1, "archive", "pc", "mod", "one.archive",
+                                   NULL);
+  gchar *meta1 = g_build_filename (mod1, "meta.ini", NULL);
+  gchar *file2 = g_build_filename (mod2, "r6", "tweaks", "two.yaml", NULL);
+  gchar *file3 = g_build_filename (mod3, "r6", "tweaks", "two.yaml", NULL);
+  gchar *file4 = g_build_filename (mod4, "r6", "tweaks", "unmanaged.yaml",
+                                   NULL);
+
+  g_assert_true (write_text (file1, "one-bytes"));
+  g_assert_true (write_text (meta1, "[General]\nmodid=1\n"));
+  g_assert_true (write_text (file2, "two-bytes"));
+  g_assert_true (write_text (file3, "different-bytes"));
+  g_assert_true (write_text (file4, "unmanaged-mod-bytes"));
+
+  gchar *target1 = g_build_filename (game, "archive", "pc", "mod",
+                                     "one.archive", NULL);
+  gchar *target2 = g_build_filename (game, "r6", "tweaks", "two.yaml", NULL);
+  gchar *target4 = g_build_filename (game, "r6", "tweaks", "unmanaged.yaml",
+                                     NULL);
+  gchar *journal = cn_deploy_journal_path (game);
+
+  GError *error = NULL;
+  guint added = 0;
+  guint skipped = 0;
+
+  g_assert_true (cn_deployment_import_mod (game, mod1, &added, &skipped,
+                                           &error));
+  g_assert_no_error (error);
+  g_assert_cmpuint (added, ==, 1);
+  g_assert_cmpuint (skipped, ==, 0);
+  g_assert_true (g_file_test (target1, G_FILE_TEST_IS_REGULAR));
+  g_assert_false (g_file_test (g_build_filename (game, "meta.ini", NULL),
+                               G_FILE_TEST_EXISTS));
+  g_assert_true (g_file_test (journal, G_FILE_TEST_IS_REGULAR));
+
+  g_assert_true (cn_deployment_import_mod (game, mod1, &added, &skipped,
+                                           &error));
+  g_assert_no_error (error);
+  g_assert_cmpuint (added, ==, 0);
+  g_assert_cmpuint (skipped, ==, 1);
+
+  g_assert_true (cn_deployment_import_mod (game, mod2, &added, &skipped,
+                                           &error));
+  g_assert_no_error (error);
+  g_assert_cmpuint (added, ==, 1);
+  g_assert_true (g_file_test (target2, G_FILE_TEST_IS_REGULAR));
+
+  GPtrArray *failures = NULL;
+  g_assert_true (cn_deployment_verify (game, &failures, &error));
+  g_assert_no_error (error);
+  g_assert_true (failures == NULL || failures->len == 0);
+  if (failures != NULL)
+    g_ptr_array_unref (failures);
+
+  /* Conflicting with an already deployed file is rejected. */
+  g_assert_false (cn_deployment_import_mod (game, mod3, &added, &skipped,
+                                            &error));
+  g_assert_nonnull (error);
+  g_assert_true (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_EXISTS));
+  g_clear_error (&error);
+
+  gchar *contents = NULL;
+  g_assert_true (g_file_get_contents (target2, &contents, NULL, NULL));
+  g_assert_cmpstr (contents, ==, "two-bytes");
+  g_free (contents);
+
+  /* Refuse to overwrite an unmanaged game file. */
+  g_assert_true (write_text (target4, "stock-or-other-mod"));
+  g_assert_false (cn_deployment_import_mod (game, mod4, &added, &skipped,
+                                            &error));
+  g_assert_nonnull (error);
+  g_assert_true (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_EXISTS));
+  g_clear_error (&error);
+  g_assert_true (g_file_get_contents (target4, &contents, NULL, NULL));
+  g_assert_cmpstr (contents, ==, "stock-or-other-mod");
+  g_free (contents);
+  g_assert_true (cn_deployment_verify (game, &failures, &error));
+  g_assert_no_error (error);
+  if (failures != NULL)
+    g_ptr_array_unref (failures);
+
+  /* Removing one source leaves the other source deployed. */
+  g_assert_true (cn_deployment_remove_source (game, mod1, &error));
+  g_assert_no_error (error);
+  g_assert_false (g_file_test (target1, G_FILE_TEST_EXISTS));
+  g_assert_true (g_file_test (target2, G_FILE_TEST_IS_REGULAR));
+  g_assert_true (g_file_test (journal, G_FILE_TEST_IS_REGULAR));
+
+  g_assert_true (cn_deployment_verify (game, &failures, &error));
+  g_assert_no_error (error);
+  g_assert_true (failures == NULL || failures->len == 0);
+  if (failures != NULL)
+    g_ptr_array_unref (failures);
+
+  g_assert_true (cn_deployment_remove_source (game, mod2, &error));
+  g_assert_no_error (error);
+  g_assert_false (g_file_test (target2, G_FILE_TEST_EXISTS));
+  g_assert_false (g_file_test (journal, G_FILE_TEST_EXISTS));
+
+  g_free (target4);
+  g_free (target2);
+  g_free (target1);
+  g_free (journal);
+  g_free (file4);
+  g_free (file3);
+  g_free (file2);
+  g_free (meta1);
+  g_free (file1);
+  g_free (mod4);
+  g_free (mod3);
+  g_free (mod2);
+  g_free (mod1);
+  g_free (library);
+  g_free (game);
+  cn_remove_tree (root);
+  g_free (root);
+}
+
+static JsonObject *
+find_filter_condition (JsonArray *filter, const gchar *member)
+{
+  for (guint i = 0; i < json_array_get_length (filter); i++)
+    {
+      JsonNode *node = json_array_get_element (filter, i);
+
+      if (node == NULL || !JSON_NODE_HOLDS_OBJECT (node))
+        continue;
+
+      JsonObject *object = json_node_get_object (node);
+
+      if (json_object_has_member (object, member))
+        return object;
+    }
+
+  return NULL;
+}
+
+static void
+test_store_search_variables (void)
+{
+  GError *error = NULL;
+  gchar *variables = cn_store_build_search_variables (
+    "8597", "downloads", "Gameplay", TRUE, 12, 24);
+  g_assert_nonnull (variables);
+
+  JsonParser *parser = json_parser_new ();
+  g_assert_true (json_parser_load_from_data (parser, variables, -1, &error));
+  g_assert_no_error (error);
+
+  JsonObject *root = json_node_get_object (json_parser_get_root (parser));
+  g_assert_cmpint (json_object_get_int_member (root, "count"), ==, 12);
+  g_assert_cmpint (json_object_get_int_member (root, "offset"), ==, 24);
+
+  JsonObject *filter = json_object_get_object_member (root, "filter");
+  g_assert_cmpstr (json_object_get_string_member (filter, "op"), ==, "AND");
+  JsonArray *conditions = json_object_get_array_member (filter, "filter");
+  g_assert_cmpuint (json_array_get_length (conditions), ==, 4);
+
+  JsonObject *game = find_filter_condition (conditions, "gameDomainName");
+  g_assert_nonnull (game);
+  JsonObject *game_value = json_object_get_object_member (game,
+                                                           "gameDomainName");
+  g_assert_cmpstr (json_object_get_string_member (game_value, "value"), ==,
+                   "cyberpunk2077");
+
+  JsonObject *category = find_filter_condition (conditions, "categoryName");
+  g_assert_nonnull (category);
+  JsonObject *category_value = json_object_get_object_member (category,
+                                                               "categoryName");
+  g_assert_cmpstr (json_object_get_string_member (category_value, "value"),
+                   ==, "Gameplay");
+  g_assert_cmpstr (json_object_get_string_member (category_value, "op"), ==,
+                   "EQUALS");
+
+  JsonObject *adult = find_filter_condition (conditions, "adultContent");
+  g_assert_nonnull (adult);
+  JsonObject *adult_value = json_object_get_object_member (adult,
+                                                            "adultContent");
+  g_assert_false (json_object_get_boolean_member (adult_value, "value"));
+
+  JsonObject *numeric = find_filter_condition (conditions, "modId");
+  g_assert_nonnull (numeric);
+  JsonArray *mod_ids = json_object_get_array_member (numeric, "modId");
+  g_assert_cmpuint (json_array_get_length (mod_ids), ==, 1);
+  JsonObject *mod_id_value = json_array_get_object_element (mod_ids, 0);
+  g_assert_cmpstr (json_object_get_string_member (mod_id_value, "value"), ==,
+                   "8597");
+
+  g_object_unref (parser);
+  g_free (variables);
+
+  variables = cn_store_build_search_variables ("outfit", "updated", NULL,
+                                               FALSE, 24, 0);
+  parser = json_parser_new ();
+  g_assert_true (json_parser_load_from_data (parser, variables, -1, &error));
+  g_assert_no_error (error);
+  root = json_node_get_object (json_parser_get_root (parser));
+  filter = json_object_get_object_member (root, "filter");
+  conditions = json_object_get_array_member (filter, "filter");
+  g_assert_cmpuint (json_array_get_length (conditions), ==, 2);
+  g_assert_null (find_filter_condition (conditions, "adultContent"));
+  JsonObject *name = find_filter_condition (conditions, "name");
+  g_assert_nonnull (name);
+  JsonArray *names = json_object_get_array_member (name, "name");
+  g_assert_cmpuint (json_array_get_length (names), ==, 1);
+  JsonObject *name_value = json_array_get_object_element (names, 0);
+  g_assert_cmpstr (json_object_get_string_member (name_value, "value"), ==,
+                   "outfit");
+  g_assert_cmpstr (json_object_get_string_member (name_value, "op"), ==,
+                   "WILDCARD");
+  g_assert_cmpint (json_object_get_int_member (root, "count"), ==, 24);
+  g_assert_cmpint (json_object_get_int_member (root, "offset"), ==, 0);
+
+  g_object_unref (parser);
+  g_free (variables);
+}
+
+static void
+test_store_parse_files (void)
+{
+  GError *error = NULL;
+  const gchar *wrapped =
+    "{\"file_updates\":[],\"files\":["
+    "{\"file_id\":11,\"name\":\"Main file\",\"version\":\"1.0\","
+    "\"category_name\":\"MAIN\",\"file_name\":\"main.zip\","
+    "\"uploaded_timestamp\":100,\"is_primary\":true,\"size_kb\":2048},"
+    "{\"file_id\":12,\"name\":\"Optional file\",\"version\":\"0.9\","
+    "\"category_name\":\"OPTIONAL\",\"file_name\":\"optional.zip\","
+    "\"uploaded_timestamp\":200,\"is_primary\":false,\"size_kb\":512}"
+    "]}";
+
+  GPtrArray *files = cn_store_parse_files_json (8597, wrapped, &error);
+  g_assert_no_error (error);
+  g_assert_nonnull (files);
+  g_assert_cmpuint (files->len, ==, 2);
+
+  CnStoreFile *main = g_ptr_array_index (files, 0);
+  g_assert_cmpint (main->file_id, ==, 11);
+  g_assert_cmpstr (main->name, ==, "Main file");
+  g_assert_cmpstr (main->category, ==, "MAIN");
+  g_assert_true (main->primary);
+  g_assert_cmpuint (main->size, ==, 2048u * 1024u);
+  g_assert_true (cn_store_choose_file (files) == main);
+  cn_store_files_free (files);
+
+  const gchar *array_response =
+    "[{\"file_id\":21,\"name\":\"Array file\","
+    "\"category_name\":\"MAIN\",\"uploaded_timestamp\":300}]";
+  files = cn_store_parse_files_json (8597, array_response, &error);
+  g_assert_no_error (error);
+  g_assert_nonnull (files);
+  g_assert_cmpuint (files->len, ==, 1);
+  g_assert_cmpint (((CnStoreFile *) g_ptr_array_index (files, 0))->file_id,
+                   ==, 21);
+  cn_store_files_free (files);
+
+  const gchar *invalid = "{\"message\":\"Rate limited\"}";
+  error = NULL;
+  g_test_expect_message (NULL, G_LOG_LEVEL_WARNING,
+                         "*invalid file list response*");
+  files = cn_store_parse_files_json (8597, invalid, &error);
+  g_test_assert_expected_messages ();
+  g_assert_null (files);
+  g_assert_nonnull (error);
+  g_assert_true (g_error_matches (error, G_IO_ERROR,
+                                  G_IO_ERROR_INVALID_DATA));
+  g_assert_nonnull (strstr (error->message,
+                            "Nexus returned an invalid file list for mod 8597"));
+  g_assert_nonnull (strstr (error->message, "Rate limited"));
+  g_clear_error (&error);
+}
+
+static gboolean
+has_mod_named (GPtrArray *mods, const gchar *folder_name, const gchar *source)
+{
+  for (guint i = 0; i < mods->len; i++)
+    {
+      CnMod *mod = g_ptr_array_index (mods, i);
+
+      if (g_strcmp0 (mod->folder_name, folder_name) == 0 &&
+          (source == NULL || g_strcmp0 (mod->source, source) == 0))
+        return TRUE;
+    }
+
+  return FALSE;
+}
+
+static void
+test_scan_sources (void)
+{
+  gchar *root = g_dir_make_tmp ("cn-test-sources-XXXXXX", NULL);
+  g_assert_nonnull (root);
+
+  gchar *library = g_build_filename (root, "library", NULL);
+  gchar *game = g_build_filename (root, "game", NULL);
+  gchar *amethyst = g_build_filename (root, "amethyst", NULL);
+
+  gchar *paths[] = {
+    g_build_filename (library, "FromLibrary", "meta.ini", NULL),
+    g_build_filename (library, "FromLibrary", "archive", "pc", "mod",
+                      "lib.archive", NULL),
+    g_build_filename (game, "mods", "RedMod", "info.json", NULL),
+    g_build_filename (game, "bin", "x64", "plugins", "SomePlugin.asi", NULL),
+    g_build_filename (game, "bin", "x64", "plugins", "cyber_engine_tweaks",
+                      "mods", "CetMod", "init.lua", NULL),
+    g_build_filename (game, "red4ext", "plugins", "RedExt", "RedExt.dll",
+                      NULL),
+    g_build_filename (game, "archive", "pc", "mod", "Loose.archive", NULL),
+    g_build_filename (game, "archive", "pc", "mod", "ArchMod",
+                      "ArchMod.archive", NULL),
+    g_build_filename (game, "r6", "tweaks", "TweakFile.yaml", NULL),
+    g_build_filename (game, "r6", "tweaks", "TweakDir", "inner.yaml", NULL),
+    g_build_filename (game, "r6", "scripts", "Loose.reds", NULL),
+    g_build_filename (game, "r6", "scripts", "ScriptDir", "script.reds",
+                      NULL),
+    g_build_filename (game, "r6", "input", "InputMod.xml", NULL),
+    g_build_filename (game, "r6", "audioware", "AudioMod", "audio.wav", NULL),
+    g_build_filename (game, "ImmersiveThirdPerson.dll", NULL),
+    g_build_filename (game, "libcrypto-1_1-x64.dll", NULL),
+    g_build_filename (amethyst, "mods", "AmethystMod", "meta.ini", NULL),
+    g_build_filename (amethyst, "mods", "AmethystMod", "archive", "pc", "mod",
+                      "amethyst.archive", NULL),
+  };
+
+  g_assert_true (write_text (paths[0],
+                             "[General]\nnexusname=Library Mod\nmodid=5\n"));
+  for (guint i = 1; i < G_N_ELEMENTS (paths); i++)
+    g_assert_true (write_text (paths[i], "data"));
+
+  GPtrArray *mods = cn_mods_scan_sources (library, NULL, game, amethyst,
+                                          "Sky0_");
+  g_assert_nonnull (mods);
+
+  g_assert_true (has_mod_named (mods, "FromLibrary", "Cyber Nexus"));
+  g_assert_true (has_mod_named (mods, "RedMod", "REDmod"));
+  g_assert_true (has_mod_named (mods, "SomePlugin.asi", "Plugin"));
+  g_assert_true (has_mod_named (mods, "CetMod", "CET"));
+  g_assert_true (has_mod_named (mods, "RedExt", "RED4EXT"));
+  g_assert_true (has_mod_named (mods, "Loose.archive", "Archive"));
+  g_assert_true (has_mod_named (mods, "ArchMod", "Archive"));
+  g_assert_true (has_mod_named (mods, "TweakFile.yaml", "Tweak"));
+  g_assert_true (has_mod_named (mods, "TweakDir", "Tweak"));
+  g_assert_true (has_mod_named (mods, "Loose.reds", "Script"));
+  g_assert_true (has_mod_named (mods, "ScriptDir", "Script"));
+  g_assert_true (has_mod_named (mods, "InputMod.xml", "Input"));
+  g_assert_true (has_mod_named (mods, "AudioMod", "Audioware"));
+  g_assert_true (has_mod_named (mods, "ImmersiveThirdPerson.dll",
+                                "Game DLL"));
+  g_assert_false (has_mod_named (mods, "libcrypto-1_1-x64.dll", NULL));
+  g_assert_true (has_mod_named (mods, "AmethystMod", "Amethyst"));
+
+  cn_mods_free (mods);
+  for (guint i = 0; i < G_N_ELEMENTS (paths); i++)
+    g_free (paths[i]);
+  g_free (amethyst);
+  g_free (game);
+  g_free (library);
+  cn_remove_tree (root);
+  g_free (root);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -348,6 +800,11 @@ main (int argc, char **argv)
   g_test_add_func ("/selection/roundtrip", test_selection_roundtrip);
   g_test_add_func ("/install/find-folder", test_install_find_folder);
   g_test_add_func ("/store/choose-file", test_store_choose_file);
+  g_test_add_func ("/settings/roundtrip", test_settings_roundtrip);
+  g_test_add_func ("/deploy/import-remove", test_deployment_import_remove);
+  g_test_add_func ("/store/search-variables", test_store_search_variables);
+  g_test_add_func ("/store/parse-files", test_store_parse_files);
+  g_test_add_func ("/scan/sources", test_scan_sources);
 
   return g_test_run ();
 }

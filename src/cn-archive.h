@@ -37,5 +37,15 @@ gboolean cn_archive_install (const gchar *archive,
                              gchar **installed_path,
                              GError **error);
 
+/* Like cn_archive_install(), but when @replace_existing is TRUE an existing
+ * folder with the same name is replaced after the new archive has been
+ * extracted successfully. */
+gboolean cn_archive_install_ex (const gchar *archive,
+                                const gchar *mods_root,
+                                const CnArchiveIdentity *identity,
+                                gboolean replace_existing,
+                                gchar **installed_path,
+                                GError **error);
+
 /* Remove a directory tree. Returns FALSE when a file cannot be removed. */
 gboolean cn_remove_tree (const gchar *path);

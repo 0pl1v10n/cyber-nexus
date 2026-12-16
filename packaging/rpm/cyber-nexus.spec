@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           cyber-nexus
-Version:        0.1.3
+Version:        0.1.4
 Release:        1%{?dist}
 Summary:        Curated Cyberpunk 2077 mod pack manager
 License:        GPL-3.0-or-later
@@ -50,6 +50,20 @@ Premium accounts can install directly.
 %{_datadir}/icons/hicolor/*/apps/io.github._0pl1v10n.CyberNexus.*
 
 %changelog
+* Thu Dec 17 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.1.4-1
+- Add page-by-page Nexus store browsing with page size, search, sort,
+  category, and hide-adult filters.
+- Fix Nexus file list parsing for wrapped files.json responses.
+- Download, install, and import store mods directly into Cyberpunk with
+  safe journal conflict checks; free accounts use the nxm:// handoff.
+- Remove journalled game files when uninstalling a deployed store mod.
+- Scan the full Cyberpunk install and Amethyst staging/config folders.
+- Add a Settings header button and expanded Settings for paths, store page
+  size, hide-adult default, and automatic update checks.
+- Show the new app logo in the sidebar and window icon.
+- Log UI actions and add tests for store parsing, settings, deployment
+  import/remove, and source scanning.
+
 * Tue Dec 15 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.1.3-1
 - Add hover borders and a subtle lift to store cards.
 - Use the new Cyber Nexus icon in the hicolor icon theme.

@@ -1064,11 +1064,12 @@ write_meta_ini (const gchar *folder, const CnArchiveIdentity *identity)
 }
 
 gboolean
-cn_archive_install (const gchar *archive,
-                    const gchar *mods_root,
-                    const CnArchiveIdentity *identity,
-                    gchar **installed_path,
-                    GError **error)
+cn_archive_install_ex (const gchar *archive,
+                       const gchar *mods_root,
+                       const CnArchiveIdentity *identity,
+                       gboolean replace_existing,
+                       gchar **installed_path,
+                       GError **error)
 {
   if (archive == NULL || mods_root == NULL || identity == NULL)
     {
@@ -1102,14 +1103,31 @@ cn_archive_install (const gchar *archive,
 
   if (g_file_test (destination, G_FILE_TEST_EXISTS))
     {
-      g_set_error (error, G_IO_ERROR, G_IO_ERROR_EXISTS,
-                   "'%s' is already installed", destination);
-      g_free (destination);
-      g_free (folder_name);
-      g_free (layout);
-      cn_remove_tree (temporary);
-      g_free (temporary);
-      return FALSE;
+      if (!replace_existing)
+        {
+          g_set_error (error, G_IO_ERROR, G_IO_ERROR_EXISTS,
+                       "'%s' is already installed", destination);
+          g_free (destination);
+          g_free (folder_name);
+          g_free (layout);
+          cn_remove_tree (temporary);
+          g_free (temporary);
+          return FALSE;
+        }
+
+      if (!cn_remove_tree (destination))
+        {
+          g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                       "Cannot replace existing '%s'", destination);
+          g_free (destination);
+          g_free (folder_name);
+          g_free (layout);
+          cn_remove_tree (temporary);
+          g_free (temporary);
+          return FALSE;
+        }
+
+      g_info ("Replacing existing mod folder %s", destination);
     }
 
   if (g_mkdir_with_parents (destination, 0755) != 0)
@@ -1168,4 +1186,15 @@ cn_archive_install (const gchar *archive,
   g_free (temporary);
 
   return ok;
+}
+
+gboolean
+cn_archive_install (const gchar *archive,
+                    const gchar *mods_root,
+                    const CnArchiveIdentity *identity,
+                    gchar **installed_path,
+                    GError **error)
+{
+  return cn_archive_install_ex (archive, mods_root, identity, FALSE,
+                                installed_path, error);
 }

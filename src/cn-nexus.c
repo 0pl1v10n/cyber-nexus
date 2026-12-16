@@ -685,9 +685,19 @@ validate_internal (const gchar *access_token, const gchar *api_key,
 CnNexusUser *
 cn_nexus_validate (const gchar *api_key, GError **error)
 {
-  if (api_key != NULL && *api_key != '\0')
-    return validate_internal (NULL, api_key, NULL, error);
+  gchar *trimmed_key = api_key != NULL ? g_strdup (api_key) : NULL;
 
+  if (trimmed_key != NULL)
+    g_strstrip (trimmed_key);
+
+  if (trimmed_key != NULL && *trimmed_key != '\0')
+    {
+      CnNexusUser *user = validate_internal (NULL, trimmed_key, NULL, error);
+      g_free (trimmed_key);
+      return user;
+    }
+
+  g_free (trimmed_key);
   CnNexusToken *token = cn_nexus_token_load ();
 
   if (token == NULL)
@@ -1015,9 +1025,14 @@ cn_nexus_api_get (const gchar *path, const gchar *api_key, GError **error)
 {
   CnNexusToken *token = NULL;
   gchar *access = NULL;
+  gchar *trimmed_key = api_key != NULL ? g_strdup (api_key) : NULL;
 
-  if (api_key == NULL || *api_key == '\0')
+  if (trimmed_key != NULL)
+    g_strstrip (trimmed_key);
+
+  if (trimmed_key == NULL || *trimmed_key == '\0')
     {
+      g_clear_pointer (&trimmed_key, g_free);
       token = cn_nexus_token_load ();
 
       if (token == NULL)
@@ -1049,7 +1064,7 @@ cn_nexus_api_get (const gchar *path, const gchar *api_key, GError **error)
     }
   else
     {
-      g_hash_table_insert (headers, g_strdup ("apikey"), g_strdup (api_key));
+      g_hash_table_insert (headers, g_strdup ("apikey"), g_strdup (trimmed_key));
     }
 
   gchar *url = g_strdup_printf ("%s/%s", NEXUS_API_BASE,
@@ -1058,6 +1073,7 @@ cn_nexus_api_get (const gchar *path, const gchar *api_key, GError **error)
 
   g_free (url);
   g_hash_table_destroy (headers);
+  g_free (trimmed_key);
   g_free (access);
   cn_nexus_token_free (token);
 

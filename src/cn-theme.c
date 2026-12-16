@@ -39,6 +39,7 @@ static const gchar *FALLBACK_CSS =
   "  color: #a8b6ff; }\n"
   ".cn-logo { background-image: linear-gradient(145deg, #95a6ff, #6378ee);\n"
   "  border-radius: 11px; color: #ffffff; padding: 7px; }\n"
+  ".cn-brand-logo { border-radius: 10px; }\n"
   ".cn-brand { font-size: 17px; font-weight: 700; color: @cn_fg; }\n"
   ".cn-brand-sub { font-size: 11px; color: @cn_faint; }\n"
   ".cn-page { padding: 26px 30px 30px 30px; }\n"
@@ -140,6 +141,64 @@ find_stylesheet (void)
 }
 
 static GtkCssProvider *theme_provider = NULL;
+
+#define CN_ICON_NAME "io.github._0pl1v10n.CyberNexus"
+
+static gboolean
+existing_file (const gchar *path)
+{
+  return path != NULL && g_file_test (path, G_FILE_TEST_IS_REGULAR);
+}
+
+gchar *
+cn_theme_icon_path (void)
+{
+  const gchar *env = g_getenv ("CYBER_NEXUS_ICON_FILE");
+
+  if (existing_file (env))
+    return g_strdup (env);
+
+  gchar *source = g_build_filename ("data", "icons",
+                                    CN_ICON_NAME "-128.png", NULL);
+
+  if (existing_file (source))
+    return source;
+
+  g_free (source);
+
+  gchar *share = g_path_get_dirname (CN_DATADIR);
+  gchar *installed = g_build_filename (share, "icons", "hicolor", "128x128",
+                                       "apps", CN_ICON_NAME ".png", NULL);
+
+  g_free (share);
+
+  if (existing_file (installed))
+    return installed;
+
+  g_free (installed);
+
+  /* Running from a build directory: resolve <repo>/data/icons via /proc. */
+  gchar *exe = g_file_read_link ("/proc/self/exe", NULL);
+
+  if (exe != NULL)
+    {
+      gchar *bindir = g_path_get_dirname (exe);
+      gchar *builddir = g_path_get_dirname (bindir);
+      gchar *candidate = g_build_filename (builddir, "data", "icons",
+                                           CN_ICON_NAME "-128.png", NULL);
+
+      g_free (builddir);
+      g_free (bindir);
+      g_free (exe);
+
+      if (existing_file (candidate))
+        return candidate;
+
+      g_free (candidate);
+    }
+
+  return NULL;
+}
 
 void
 cn_theme_init (void)

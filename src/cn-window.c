@@ -21,6 +21,7 @@
 #include "cn-updates.h"
 
 #include <glib/gstdio.h>
+#include <json-glib/json-glib.h>
 
 #ifdef HAVE_LIBSOUP
 #include <libsoup/soup.h>
@@ -122,15 +123,26 @@ struct _CnWindow
   GtkWidget *store_list;
   GtkWidget *store_search;
   GtkWidget *store_sort;
+  GtkWidget *store_category;
+  GtkWidget *store_hide_adult_check;
   GtkWidget *store_status;
   GtkWidget *store_spinner;
-  GtkWidget *store_load_more;
+  GtkWidget *store_page_label;
+  GtkWidget *store_prev;
+  GtkWidget *store_next;
   GPtrArray *store_mods;
   gchar *store_query;
   gchar *store_sort_key;
-  guint store_offset;
+  gchar *store_category_key;
+  guint store_page;
+  guint store_total_pages;
+  guint store_total_count;
+  guint store_page_size;
   gboolean store_loaded;
   gboolean store_loading;
+  gboolean store_hide_adult;
+  gboolean store_pending;
+  gboolean updating_store_filters;
 
   /* Updates */
   GtkWidget *lbl_updates_installed;
@@ -150,6 +162,7 @@ struct _CnWindow
   GtkWidget *lbl_app_update_bar;
   gchar *app_release_url;
   gboolean app_check_running;
+  gboolean app_auto_checked;
   guint app_check_timeout;
 
   /* Account/settings */
@@ -160,6 +173,12 @@ struct _CnWindow
   GtkWidget *entry_api_key;
   GtkWidget *entry_pack_url;
   GtkWidget *entry_github_repo;
+  GtkWidget *entry_mods_dir;
+  GtkWidget *entry_downloads_dir;
+  GtkWidget *entry_amethyst_dir;
+  GtkWidget *spin_store_page_size;
+  GtkWidget *check_hide_adult;
+  GtkWidget *check_auto_update;
 
   /* Model */
   CnSteamGame *game;
@@ -192,6 +211,34 @@ format_size (guint64 bytes)
     return g_strdup_printf ("%" G_GUINT64_FORMAT " B", bytes);
 
   return g_strdup_printf ("%.1f %s", value, units[unit]);
+}
+
+/* Expand a leading "~" and trim whitespace from a user-supplied path. */
+static gchar *
+expand_user_path (const gchar *path)
+{
+  if (path == NULL)
+    return NULL;
+
+  gchar *trimmed = g_strstrip (g_strdup (path));
+
+  if (*trimmed == '\0')
+    {
+      g_free (trimmed);
+      return NULL;
+    }
+
+  gchar *result;
+
+  if (g_strcmp0 (trimmed, "~") == 0)
+    result = g_strdup (g_get_home_dir ());
+  else if (g_str_has_prefix (trimmed, "~/"))
+    result = g_build_filename (g_get_home_dir (), trimmed + 2, NULL);
+  else
+    result = g_strdup (trimmed);
+
+  g_free (trimmed);
+  return result;
 }
 
 static GtkWidget *
@@ -431,12 +478,22 @@ find_playstyle (CnPack *pack, const gchar *id)
 static void refresh_data (CnWindow *self);
 static void update_play_state (CnWindow *self);
 static void populate_store (CnWindow *self);
+static void start_nxm_install (CnWindow *self,
+                               gint64 mod_id,
+                               gint64 file_id,
+                               const gchar *key,
+                               gint64 expires);
 static const gchar *pack_build_status (CnPack *pack, const gchar *build_id);
 
 static void
 show_message (CnWindow *self, GtkMessageType type, const gchar *primary,
               const gchar *secondary)
 {
+  if (type == GTK_MESSAGE_ERROR)
+    g_warning ("UI: %s%s%s", primary ? primary : "", secondary ? " — " : "", secondary ? secondary : "");
+  else
+    g_info ("UI: %s%s%s", primary ? primary : "", secondary ? " — " : "", secondary ? secondary : "");
+
   GtkWidget *dialog = gtk_message_dialog_new (
     GTK_WINDOW (self), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
     type, GTK_BUTTONS_OK, "%s", primary);
@@ -495,6 +552,7 @@ build_window_plan (CnWindow *self,
 static void
 on_deploy_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: deploy");
   (void) button;
 
   GPtrArray *missing = NULL;
@@ -586,6 +644,7 @@ on_deploy_clicked (GtkButton *button, CnWindow *self)
 static void
 on_verify_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: verify deployment");
   (void) button;
 
   if (self->game == NULL || self->game->game_path == NULL)
@@ -629,6 +688,7 @@ on_verify_clicked (GtkButton *button, CnWindow *self)
 static void
 on_undeploy_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: undeploy");
   (void) button;
 
   if (self->game == NULL || self->game->game_path == NULL)
@@ -751,6 +811,7 @@ on_update_checked (GObject *source, GAsyncResult *result, gpointer user_data)
 static void
 on_check_updates_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: check game updates");
   (void) button;
 
   gtk_widget_set_sensitive (self->btn_check_updates, FALSE);
@@ -776,336 +837,32 @@ on_check_updates_clicked (GtkButton *button, CnWindow *self)
 static gchar *
 downloads_dir (void)
 {
+  CnSettings *settings = cn_settings_load ();
+  gchar *override = settings != NULL
+                      ? expand_user_path (settings->downloads_dir) : NULL;
+
+  cn_settings_free (settings);
+
+  if (override != NULL)
+    {
+      g_info ("Using downloads directory override: %s", override);
+      return override;
+    }
+
   return g_build_filename (g_get_user_data_dir (), "cyber-nexus", "downloads",
                            NULL);
 }
 
-static void
-set_download_row (GtkListStore *store,
-                  const gchar *path,
-                  const gchar *status,
-                  gdouble fraction)
-{
-  GtkTreeIter iter;
-
-  if (store == NULL || path == NULL ||
-      !gtk_tree_model_get_iter_from_string (GTK_TREE_MODEL (store), &iter,
-                                            path))
-    return;
-
-  gtk_list_store_set (store, &iter, DCOL_STATUS, status,
-                      DCOL_PROGRESS, fraction, -1);
-}
-
-typedef struct
-{
-  GtkListStore *store;
-  gchar *path;
-  gchar *status;
-  gdouble fraction;
-} DownloadUiUpdate;
-
-static gboolean
-apply_download_ui_update (gpointer data)
-{
-  DownloadUiUpdate *update = data;
-
-  set_download_row (update->store, update->path, update->status,
-                    update->fraction);
-  g_object_unref (update->store);
-  g_free (update->path);
-  g_free (update->status);
-  g_free (update);
-  return G_SOURCE_REMOVE;
-}
-
 static gchar *
-human_size (guint64 bytes)
+nxm_query_value (GHashTable *params, const gchar *name)
 {
-  return format_size (bytes);
-}
+  const gchar *raw = params != NULL ? g_hash_table_lookup (params, name) : NULL;
 
-typedef struct
-{
-  GtkListStore *store;
-  gchar *path;
-  gint64 last_update;
-} DownloadProgress;
+  if (raw == NULL || *raw == '\0')
+    return NULL;
 
-static void
-on_download_progress (guint64 received, guint64 total, gpointer user_data)
-{
-  DownloadProgress *progress = user_data;
-  gint64 now = g_get_monotonic_time ();
-
-  if (now - progress->last_update < 150000)
-    return;
-
-  progress->last_update = now;
-
-  DownloadUiUpdate *update = g_new0 (DownloadUiUpdate, 1);
-  update->store = g_object_ref (progress->store);
-  update->path = g_strdup (progress->path);
-
-  if (total > 0)
-    {
-      gchar *got = human_size (received);
-      gchar *all = human_size (total);
-      update->status = g_strdup_printf ("%s of %s", got, all);
-      update->fraction = MIN (1.0, (gdouble) received / (gdouble) total);
-      g_free (got);
-      g_free (all);
-    }
-  else
-    {
-      gchar *got = human_size (received);
-      update->status = g_strdup_printf ("%s downloaded", got);
-      update->fraction = 0.0;
-      g_free (got);
-    }
-
-  g_idle_add (apply_download_ui_update, update);
-}
-
-typedef struct
-{
-  gchar *url;
-  gchar *dest;
-  gchar *path;
-  GtkListStore *store;
-} DownloadTask;
-
-static void
-download_task_free (DownloadTask *task)
-{
-  if (task == NULL)
-    return;
-
-  g_free (task->url);
-  g_free (task->dest);
-  g_free (task->path);
-  g_object_unref (task->store);
-  g_free (task);
-}
-
-typedef struct
-{
-  gchar *path;
-  gchar *dest;
-  gchar *error;
-} DownloadResult;
-
-static void
-download_result_free (DownloadResult *result)
-{
-  if (result == NULL)
-    return;
-
-  g_free (result->path);
-  g_free (result->dest);
-  g_free (result->error);
-  g_free (result);
-}
-
-static void
-download_worker (GTask *task,
-                 gpointer source,
-                 gpointer task_data,
-                 GCancellable *cancellable)
-{
-  (void) source;
-
-  DownloadTask *data = task_data;
-  DownloadProgress progress = {
-    .store = data->store,
-    .path = data->path,
-    .last_update = 0,
-  };
-  GError *error = NULL;
-
-  if (cn_download_file (data->url, data->dest, cancellable,
-                        on_download_progress, &progress, &error))
-    {
-      DownloadResult *result = g_new0 (DownloadResult, 1);
-      result->path = g_strdup (data->path);
-      result->dest = g_strdup (data->dest);
-      g_task_return_pointer (task, result, (GDestroyNotify) download_result_free);
-      return;
-    }
-
-  DownloadResult *result = g_new0 (DownloadResult, 1);
-  result->path = g_strdup (data->path);
-  result->dest = g_strdup (data->dest);
-  result->error = g_strdup (error != NULL ? error->message
-                                          : "Download failed");
-  g_clear_error (&error);
-  g_task_return_pointer (task, result, (GDestroyNotify) download_result_free);
-}
-
-static void
-on_download_finished (GObject *source, GAsyncResult *result, gpointer user_data)
-{
-  (void) user_data;
-
-  CnWindow *self = CN_WINDOW (source);
-  GError *error = NULL;
-  DownloadResult *finished = g_task_propagate_pointer (G_TASK (result),
-                                                       &error);
-
-  if (finished == NULL)
-    {
-      show_message (self, GTK_MESSAGE_ERROR, "Download failed",
-                    error != NULL ? error->message : "Unknown error");
-      g_clear_error (&error);
-      return;
-    }
-
-  if (finished->error != NULL)
-    {
-      gchar *status = g_strdup_printf ("Failed: %s", finished->error);
-      set_download_row (self->download_store, finished->path, status, 0.0);
-      g_free (status);
-      show_message (self, GTK_MESSAGE_ERROR, "Download failed",
-                    finished->error);
-    }
-  else
-    {
-      gchar *base = g_path_get_basename (finished->dest);
-      gchar *status = g_strdup_printf ("Downloaded: %s", base);
-      set_download_row (self->download_store, finished->path, status, 1.0);
-      g_free (status);
-      g_free (base);
-    }
-
-  download_result_free (finished);
-}
-
-static void
-enqueue_download (CnWindow *self,
-                  const gchar *name,
-                  const gchar *url,
-                  const gchar *dest)
-{
-  GtkTreeIter iter;
-
-  gtk_list_store_append (self->download_store, &iter);
-  gtk_list_store_set (self->download_store, &iter,
-                      DCOL_NAME, name,
-                      DCOL_STATUS, "Queued",
-                      DCOL_PROGRESS, 0.0,
-                      -1);
-
-  if (self->downloads_stack != NULL)
-    gtk_stack_set_visible_child_name (GTK_STACK (self->downloads_stack),
-                                      "list");
-
-  DownloadTask *task_data = g_new0 (DownloadTask, 1);
-  task_data->url = g_strdup (url);
-  task_data->dest = g_strdup (dest);
-  task_data->path = gtk_tree_model_get_string_from_iter (
-    GTK_TREE_MODEL (self->download_store), &iter);
-  task_data->store = g_object_ref (self->download_store);
-
-  GTask *task = g_task_new (self, NULL, on_download_finished, self);
-  g_task_set_task_data (task, task_data, (GDestroyNotify) download_task_free);
-  g_task_run_in_thread (task, download_worker);
-  g_object_unref (task);
-}
-
-static gchar *
-filename_from_url (const gchar *url)
-{
-  GError *error = NULL;
-  GUri *uri = g_uri_parse (url, G_URI_FLAGS_NONE, &error);
-
-  if (uri == NULL)
-    {
-      g_clear_error (&error);
-      return NULL;
-    }
-
-  const gchar *path = g_uri_get_path (uri);
-  gchar *base = path != NULL ? g_path_get_basename (path) : NULL;
-  gchar *unescaped = base != NULL ? g_uri_unescape_string (base, NULL) : NULL;
-
-  g_free (base);
-  g_uri_unref (uri);
-
-  if (unescaped == NULL || *unescaped == '\0' || g_strcmp0 (unescaped, "/") == 0)
-    {
-      g_free (unescaped);
-      return NULL;
-    }
-
-  /* Strip query-ish characters that can survive a malformed URL. */
-  for (gchar *p = unescaped; *p != '\0'; p++)
-    {
-      if (*p == '/' || *p == '\\')
-        *p = '_';
-    }
-
-  return unescaped;
-}
-
-static void
-download_nexus_file (CnWindow *self, gint64 mod_id, gint64 file_id)
-{
-  GError *error = NULL;
-  gchar *link = cn_nexus_download_link (mod_id, file_id, &error);
-
-  if (link == NULL)
-    {
-      gchar *page = cn_nexus_file_page_url (mod_id, file_id);
-      GError *launch_error = NULL;
-
-      g_app_info_launch_default_for_uri (page, NULL, &launch_error);
-      g_clear_error (&launch_error);
-
-      gchar *detail = g_strdup_printf (
-        "%s\n\nFree Nexus accounts need the browser download: choose "
-        "\"Manual download\" on the file page, then keep the archive for "
-        "import. Premium accounts download directly inside Cyber Nexus.\n\n"
-        "File page: %s",
-        error != NULL ? error->message : "No direct download link is available.",
-        page);
-
-      show_message (self, GTK_MESSAGE_INFO, "Browser download required",
-                    detail);
-      g_free (detail);
-      g_free (page);
-      g_clear_error (&error);
-      return;
-    }
-
-  gchar *name = filename_from_url (link);
-
-  if (name == NULL)
-    name = g_strdup_printf ("nexus-%" G_GINT64_FORMAT "-%" G_GINT64_FORMAT
-                            ".download", mod_id, file_id);
-
-  gchar *directory = downloads_dir ();
-
-  if (g_mkdir_with_parents (directory, 0755) != 0)
-    {
-      show_message (self, GTK_MESSAGE_ERROR, "Cannot create downloads folder",
-                    directory);
-      g_free (directory);
-      g_free (name);
-      g_free (link);
-      return;
-    }
-
-  gchar *dest = g_build_filename (directory, name, NULL);
-
-  enqueue_download (self, name, link, dest);
-
-  if (GTK_IS_STACK (self->stack))
-    gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "downloads");
-
-  g_free (dest);
-  g_free (directory);
-  g_free (name);
-  g_free (link);
+  gchar *decoded = g_uri_unescape_string (raw, NULL);
+  return decoded != NULL ? decoded : g_strdup (raw);
 }
 
 void
@@ -1128,6 +885,13 @@ cn_window_handle_nxm (GtkWidget *window, const gchar *url)
     }
 
   const gchar *host = g_uri_get_host (uri);
+  const gchar *query = g_uri_get_query (uri);
+  GHashTable *params = g_uri_parse_params (query, -1, "&", G_URI_PARAMS_NONE,
+                                           NULL);
+  gchar *key = nxm_query_value (params, "key");
+  gchar *expires_text = nxm_query_value (params, "expires");
+  gint64 expires = expires_text != NULL
+                     ? g_ascii_strtoll (expires_text, NULL, 10) : 0;
   gchar **parts = g_strsplit (g_uri_get_path (uri), "/", -1);
   gint64 mod_id = 0;
   gint64 file_id = 0;
@@ -1141,19 +905,36 @@ cn_window_handle_nxm (GtkWidget *window, const gchar *url)
         file_id = g_ascii_strtoll (parts[i + 1], NULL, 10);
     }
 
+  g_info ("nxm:// link received (host=%s, mod=%" G_GINT64_FORMAT
+          ", file=%" G_GINT64_FORMAT ", key=%s, expires=%" G_GINT64_FORMAT
+          ")",
+          host != NULL ? host : "(none)", mod_id, file_id,
+          key != NULL && *key != '\0' ? "present" : "missing", expires);
+
+  gboolean supported = host != NULL &&
+                       g_strcmp0 (host, CN_NEXUS_GAME_DOMAIN) == 0 &&
+                       mod_id > 0 && file_id > 0;
+
   g_strfreev (parts);
+  g_free (expires_text);
+  g_hash_table_destroy (params);
   g_uri_unref (uri);
 
-  if (host == NULL || g_strcmp0 (host, CN_NEXUS_GAME_DOMAIN) != 0 ||
-      mod_id <= 0 || file_id <= 0)
+  if (!supported)
     {
+      g_warning ("Unsupported nxm:// link mod=%lld file=%lld",
+                 (long long) mod_id, (long long) file_id);
+      g_free (key);
       show_message (self, GTK_MESSAGE_WARNING, "Unsupported Nexus link",
                     "Cyber Nexus only handles Cyberpunk 2077 mod files from "
                     "Nexus Mods.");
       return;
     }
 
-  download_nexus_file (self, mod_id, file_id);
+  /* start_nxm_install is defined below and resolves the link, installs the
+   * archive and imports it into Cyberpunk in a worker thread. */
+  start_nxm_install (self, mod_id, file_id, key, expires);
+  g_free (key);
 }
 
 void
@@ -1168,6 +949,7 @@ cn_window_show_notice (GtkWidget *window,
 static void
 on_open_downloads_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: open downloads folder");
   (void) button;
 
   gchar *directory = downloads_dir ();
@@ -1452,6 +1234,7 @@ on_mod_check_finished (GObject *source, GAsyncResult *result,
 static void
 on_check_mods_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: check mod updates");
   (void) button;
 
   if (self->pack == NULL)
@@ -1489,7 +1272,11 @@ on_check_mods_clicked (GtkButton *button, CnWindow *self)
     }
 
   CnSettings *settings = cn_settings_load ();
-  request->api_key = g_strdup (settings->api_key);
+  CnNexusToken *token = cn_nexus_token_load ();
+
+  /* Prefer OAuth (which refreshes automatically) over a saved API key. */
+  request->api_key = g_strdup (token == NULL ? settings->api_key : "");
+  cn_nexus_token_free (token);
   cn_settings_free (settings);
 
   gtk_widget_set_sensitive (self->btn_check_mods, FALSE);
@@ -1506,6 +1293,7 @@ on_check_mods_clicked (GtkButton *button, CnWindow *self)
 static void
 on_check_pack_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: check pack update");
   (void) button;
 
   CnSettings *settings = cn_settings_load ();
@@ -1623,6 +1411,7 @@ on_pack_apply_finished (GObject *source, GAsyncResult *result,
 static void
 on_install_pack_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: install pack update");
   (void) button;
 
   CnSettings *settings = cn_settings_load ();
@@ -1876,15 +1665,32 @@ auto_app_check (gpointer user_data)
 
   self->app_check_timeout = 0;
 
-  if (g_getenv ("CYBER_NEXUS_NO_UPDATE_CHECK") == NULL)
-    start_app_check (self, TRUE);
+  if (g_getenv ("CYBER_NEXUS_NO_UPDATE_CHECK") != NULL)
+    {
+      g_info ("Automatic app update check disabled by "
+              "CYBER_NEXUS_NO_UPDATE_CHECK");
+      return G_SOURCE_REMOVE;
+    }
 
+  CnSettings *settings = cn_settings_load ();
+  gboolean enabled = settings == NULL || settings->auto_update_check;
+  cn_settings_free (settings);
+
+  if (!enabled)
+    {
+      g_info ("Automatic app update check disabled in settings");
+      return G_SOURCE_REMOVE;
+    }
+
+  self->app_auto_checked = TRUE;
+  start_app_check (self, TRUE);
   return G_SOURCE_REMOVE;
 }
 
 static void
 on_check_app_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: check app update");
   (void) button;
 
   start_app_check (self, FALSE);
@@ -1893,6 +1699,8 @@ on_check_app_clicked (GtkButton *button, CnWindow *self)
 static void
 on_app_update_bar_response (GtkInfoBar *bar, gint response, CnWindow *self)
 {
+  g_info ("UI action: app update bar response %d", response);
+
   if (response == GTK_RESPONSE_ACCEPT)
     on_open_release_clicked (NULL, self);
 
@@ -1902,6 +1710,7 @@ on_app_update_bar_response (GtkInfoBar *bar, gint response, CnWindow *self)
 static void
 on_open_release_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: open release page");
   (void) button;
 
   if (self->app_release_url == NULL || *self->app_release_url == '\0')
@@ -1920,6 +1729,7 @@ on_open_release_clicked (GtkButton *button, CnWindow *self)
 static void
 on_open_log_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: open log file");
   (void) button;
 
   GError *error = NULL;
@@ -2026,6 +1836,7 @@ play_launch_tick (gpointer user_data)
 static void
 on_play_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: play");
   (void) button;
 
   if (cn_steam_game_running ())
@@ -2476,6 +2287,7 @@ on_playstyle_changed (GtkComboBox *combo, CnWindow *self)
   if (id == NULL)
     return;
 
+  g_info ("UI action: select playstyle %s", id);
   CnSelection *next = cn_selection_for_playstyle (self->pack, id);
 
   if (next == NULL)
@@ -2521,6 +2333,9 @@ on_pack_toggled (GtkCellRendererToggle *renderer,
       g_free (key);
       return;
     }
+
+  g_info ("UI action: toggle %s %s -> %s", is_group ? "group" : "mod", key,
+          enabled ? "off" : "on");
 
   if (is_group)
     {
@@ -2621,17 +2436,28 @@ on_mod_download_activate (GtkMenuItem *item, CnWindow *self)
     return;
 
   if (mod->nexus_mod_id > 0 && mod->file_id > 0)
-    download_nexus_file (self, mod->nexus_mod_id, mod->file_id);
+    {
+      g_info ("UI action: download Nexus mod %" G_GINT64_FORMAT
+              " file %" G_GINT64_FORMAT " from the Mods page",
+              mod->nexus_mod_id, mod->file_id);
+      start_nxm_install (self, mod->nexus_mod_id, mod->file_id, NULL, 0);
+    }
   else
-    show_message (self, GTK_MESSAGE_INFO, "No Nexus file pinned",
-                  "This pack entry has no Nexus mod/file id yet. Install the "
-                  "archive from the Files page instead.");
+    {
+      g_info ("UI action: download rejected for mod with no pinned file (%s)",
+              key != NULL ? key : "unknown");
+      show_message (self, GTK_MESSAGE_INFO, "No Nexus file pinned",
+                    "This pack entry has no Nexus mod/file id yet. Install the "
+                    "archive from the Files page instead.");
+    }
 }
 
 static void
 on_mod_page_activate (GtkMenuItem *item, CnWindow *self)
 {
   const gchar *key = g_object_get_data (G_OBJECT (item), "mod-key");
+  g_info ("UI action: open Nexus page for pack mod %s",
+          key != NULL ? key : "unknown");
 
   open_mod_page (self, key != NULL ? cn_pack_find_mod (self->pack, key) : NULL);
 }
@@ -2654,6 +2480,9 @@ on_pack_row_activated (GtkTreeView *view,
 
   gtk_tree_model_get (GTK_TREE_MODEL (self->pack_store), &iter,
                       PCOL_IS_GROUP, &is_group, PCOL_KEY, &key, -1);
+
+  g_info ("UI action: activate mod row %s (%s)",
+          key != NULL ? key : "(none)", is_group ? "group" : "mod");
 
   if (!is_group && key != NULL && *key != '\0')
     open_mod_page (self, cn_pack_find_mod (self->pack, key));
@@ -2690,6 +2519,7 @@ on_pack_button_press (GtkWidget *widget, GdkEventButton *event, CnWindow *self)
       return FALSE;
     }
 
+  g_info ("UI action: open context menu for mod %s", key);
   GtkWidget *menu = gtk_menu_new ();
   GtkWidget *download = gtk_menu_item_new_with_label ("Download from Nexus");
   GtkWidget *page = gtk_menu_item_new_with_label ("Open Nexus page");
@@ -2948,6 +2778,8 @@ start_archive_install (CnWindow *self, const gchar *archive)
   if (archive == NULL)
     return;
 
+  g_info ("UI action: install archive %s into %s", archive, self->mods_dir);
+
   InstallRequest *request = g_new0 (InstallRequest, 1);
   request->archive = g_strdup (archive);
   request->name = archive_display_name (archive);
@@ -2992,6 +2824,7 @@ start_archive_install (CnWindow *self, const gchar *archive)
 static void
 on_install_archive_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: open install archive chooser");
   (void) button;
 
   if (self->mods_dir == NULL)
@@ -3066,10 +2899,12 @@ on_files_drag_data (GtkWidget *widget,
 
   if (path == NULL)
     {
+      g_info ("UI action: rejected dropped item (not a local file)");
       gtk_drag_finish (context, FALSE, FALSE, time);
       return;
     }
 
+  g_info ("UI action: dropped archive %s", path);
   start_archive_install (self, path);
   g_free (path);
   gtk_drag_finish (context, TRUE, FALSE, time);
@@ -3149,6 +2984,8 @@ on_files_search_changed (GtkSearchEntry *entry, CnWindow *self)
 {
   (void) entry;
 
+  g_info ("UI action: files filter changed to \"%s\"",
+          gtk_entry_get_text (GTK_ENTRY (self->files_search)));
   gtk_tree_model_filter_refilter (self->files_filter);
   update_files_count (self);
 }
@@ -3210,10 +3047,13 @@ build_files (CnWindow *self)
 
   gtk_box_pack_start (GTK_BOX (box), make_title ("Files"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box),
-                      make_subtitle ("Mod folders discovered on disk. "
-                                     "Personal = local overlay content that is "
-                                     "never uploaded. Nexus = metadata found "
-                                     "for a mod the public pack can fetch. "
+                      make_subtitle ("Mods discovered on disk across the "
+                                     "Cyber Nexus library, the entire "
+                                     "Cyberpunk Steam directory (REDmod, "
+                                     "CET, RED4EXT, archive/pc/mod, r6 "
+                                     "tweaks/audioware) and Amethyst's "
+                                     "staging folder. Personal = local "
+                                     "overlay content that is never uploaded. "
                                      "Archives install into the mods folder "
                                      "as their own folder; you can also drop "
                                      "an archive onto the list."),
@@ -3290,6 +3130,7 @@ format_store_count (guint64 value)
 static void
 on_store_view_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: open store mod page");
   StoreModRef *ref = g_object_get_data (G_OBJECT (button), "store-mod");
 
   if (ref == NULL || ref->mod_id <= 0)
@@ -3326,21 +3167,31 @@ open_store_file_page (gint64 mod_id)
 typedef struct
 {
   gint64 mod_id;
+  gint64 file_id; /* 0 = choose the best file; non-zero = nxm handoff file */
   gchar *name;
   gchar *author;
   gchar *version;
   gchar *mods_dir;
   gchar *downloads_dir;
+  gchar *game_path;
   gchar *api_key;
+  gchar *nxm_key;
+  gint64 nxm_expires;
   GtkWidget *bar;
   GtkWidget *label;
 } StoreInstallRequest;
 
 typedef struct
 {
+  gchar *name;
   gchar *installed;
   gchar *file;
   gchar *error;
+  gchar *import_error;
+  gboolean needs_premium;
+  gboolean imported;
+  guint added;
+  guint skipped;
 } StoreInstallResult;
 
 typedef struct
@@ -3363,7 +3214,9 @@ store_install_request_free (StoreInstallRequest *request)
   g_free (request->version);
   g_free (request->mods_dir);
   g_free (request->downloads_dir);
+  g_free (request->game_path);
   g_free (request->api_key);
+  g_free (request->nxm_key);
 
   if (request->bar != NULL)
     g_object_unref (request->bar);
@@ -3380,9 +3233,11 @@ store_install_result_free (StoreInstallResult *result)
   if (result == NULL)
     return;
 
+  g_free (result->name);
   g_free (result->installed);
   g_free (result->file);
   g_free (result->error);
+  g_free (result->import_error);
   g_free (result);
 }
 
@@ -3449,6 +3304,93 @@ store_install_progress (const gchar *stage,
   g_idle_add (apply_store_progress, update);
 }
 
+static gchar *
+json_string_or_null (JsonObject *object, const gchar *member)
+{
+  if (object == NULL || !json_object_has_member (object, member))
+    return NULL;
+
+  JsonNode *node = json_object_get_member (object, member);
+
+  if (node == NULL || !JSON_NODE_HOLDS_VALUE (node) ||
+      json_node_get_value_type (node) != G_TYPE_STRING)
+    return NULL;
+
+  const gchar *value = json_node_get_string (node);
+  return value != NULL && *value != '\0' ? g_strdup (value) : NULL;
+}
+
+/* nxm:// links carry the mod and file id but not the title/author. Look them
+ * up from Nexus v1 so the installed library folder and meta.ini are useful. */
+static void
+fill_nxm_details (StoreInstallRequest *request)
+{
+  gchar *path = g_strdup_printf ("games/%s/mods/%" G_GINT64_FORMAT ".json",
+                                 CN_NEXUS_GAME_DOMAIN, request->mod_id);
+  GError *error = NULL;
+  gchar *body = cn_nexus_api_get (path, request->api_key, &error);
+
+  g_free (path);
+
+  if (body == NULL)
+    {
+      g_info ("nxm: could not fetch mod details for %" G_GINT64_FORMAT ": %s",
+              request->mod_id,
+              error != NULL ? error->message : "unknown error");
+      g_clear_error (&error);
+      return;
+    }
+
+  JsonParser *parser = json_parser_new ();
+
+  if (json_parser_load_from_data (parser, body, -1, &error))
+    {
+      JsonNode *root = json_parser_get_root (parser);
+      JsonObject *object = root != NULL && JSON_NODE_HOLDS_OBJECT (root)
+                             ? json_node_get_object (root) : NULL;
+      gchar *name = json_string_or_null (object, "name");
+      gchar *author = json_string_or_null (object, "author");
+      gchar *version = json_string_or_null (object, "version");
+
+      if (name != NULL)
+        {
+          g_free (request->name);
+          request->name = name;
+        }
+      else
+        g_free (name);
+
+      if (author != NULL)
+        {
+          g_free (request->author);
+          request->author = author;
+        }
+      else
+        g_free (author);
+
+      if (version != NULL)
+        {
+          g_free (request->version);
+          request->version = version;
+        }
+      else
+        g_free (version);
+
+      g_info ("nxm: fetched details for mod %" G_GINT64_FORMAT ": %s",
+              request->mod_id,
+              request->name != NULL ? request->name : "(unnamed)");
+    }
+  else
+    {
+      g_debug ("nxm: detail JSON parse failed: %s",
+               error != NULL ? error->message : "unknown error");
+    }
+
+  g_clear_error (&error);
+  g_object_unref (parser);
+  g_free (body);
+}
+
 static void
 store_install_worker (GTask *task,
                       gpointer source,
@@ -3463,20 +3405,112 @@ store_install_worker (GTask *task,
   GError *error = NULL;
   gchar *installed = NULL;
   gchar *file = NULL;
+  gboolean ok;
 
-  if (cn_store_install (request->mod_id, request->name, request->author,
-                        request->version, request->mods_dir,
-                        request->downloads_dir, request->api_key,
-                        store_install_progress, request, &installed, &file,
-                        &error))
+  if (request->file_id > 0)
     {
-      result->installed = installed;
-      result->file = file;
+      fill_nxm_details (request);
+      ok = cn_store_install_nxm (
+        request->mod_id, request->file_id, request->name, request->author,
+        request->version, request->mods_dir, request->downloads_dir,
+        request->api_key, request->nxm_key, request->nxm_expires,
+        store_install_progress, request, &installed, &file, &error);
+    }
+  else if (request->api_key != NULL && *request->api_key != '\0')
+    {
+      /* A personal API key works for metadata on free accounts but direct
+       * CDN downloads require Premium. Validate the key in this worker so the
+       * UI never assumes Premium and never blocks while checking. */
+      CnNexusUser *user = cn_nexus_validate (request->api_key, &error);
+
+      if (user == NULL)
+        {
+          ok = FALSE;
+        }
+      else if (!user->premium)
+        {
+          result->needs_premium = TRUE;
+          result->error = g_strdup (
+            "This Nexus API key belongs to a free account; direct CDN "
+            "downloads require Premium.");
+          g_info ("Store: API key account %s is not Premium; switching to "
+                  "browser nxm handoff", user->name != NULL ? user->name : "");
+          ok = FALSE;
+        }
+      else
+        {
+          g_info ("Store: API key account %s is Premium",
+                  user->name != NULL ? user->name : "");
+          ok = cn_store_install (request->mod_id, request->name,
+                                 request->author, request->version,
+                                 request->mods_dir, request->downloads_dir,
+                                 request->api_key, store_install_progress,
+                                 request, &installed, &file, &error);
+        }
+
+      cn_nexus_user_free (user);
     }
   else
     {
-      result->error = g_strdup (error != NULL ? error->message
-                                              : "Install failed");
+      ok = cn_store_install (request->mod_id, request->name, request->author,
+                             request->version, request->mods_dir,
+                             request->downloads_dir, request->api_key,
+                             store_install_progress, request, &installed,
+                             &file, &error);
+    }
+
+  if (ok)
+    {
+      result->name = g_strdup (request->name != NULL && *request->name != '\0'
+                                 ? request->name : file);
+      result->installed = installed;
+      result->file = file;
+
+      if (request->game_path != NULL && *request->game_path != '\0')
+        {
+          GError *import_error = NULL;
+          guint added = 0;
+          guint skipped = 0;
+
+          if (cn_deployment_import_mod (request->game_path, installed, &added,
+                                        &skipped, &import_error))
+            {
+              result->imported = TRUE;
+              result->added = added;
+              result->skipped = skipped;
+              g_info ("Store: imported mod %" G_GINT64_FORMAT " into %s "
+                      "(%u new files, %u already present)",
+                      request->mod_id, request->game_path, added, skipped);
+            }
+          else
+            {
+              result->import_error = g_strdup (
+                import_error != NULL ? import_error->message
+                                     : "Direct import failed");
+              g_warning ("Store: mod %" G_GINT64_FORMAT " installed to the "
+                         "library but import into %s failed: %s",
+                         request->mod_id, request->game_path,
+                         result->import_error);
+              g_clear_error (&import_error);
+            }
+        }
+      else
+        {
+          g_info ("Store: no Cyberpunk install detected; mod %"
+                  G_GINT64_FORMAT " installed to library only",
+                  request->mod_id);
+        }
+    }
+  else
+    {
+      if (error != NULL &&
+          g_error_matches (error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED))
+        result->needs_premium = TRUE;
+
+      if (result->error == NULL)
+        result->error = g_strdup (error != NULL ? error->message
+                                                : "Install failed");
+
       g_clear_error (&error);
       g_free (installed);
       g_free (file);
@@ -3512,68 +3546,47 @@ on_store_install_finished (GObject *source,
   g_object_set_data_full (G_OBJECT (dialog), "install-result", finished,
                           (GDestroyNotify) store_install_result_free);
 
-  if (finished->error != NULL)
+  if (finished->needs_premium)
+    {
+      GtkWidget *label = g_object_get_data (G_OBJECT (dialog), "status-label");
+      gtk_label_set_text (GTK_LABEL (label),
+                          "Switching to the browser nxm:// handoff…");
+      g_info ("Store install needs browser nxm handoff (Nexus Premium is "
+              "required for direct downloads)");
+    }
+  else if (finished->error != NULL)
     {
       GtkWidget *label = g_object_get_data (G_OBJECT (dialog), "status-label");
       gtk_label_set_text (GTK_LABEL (label), finished->error);
+      g_warning ("Store install failed: %s", finished->error);
+    }
+  else
+    {
+      g_info ("Store install completed: %s (%s) imported=%s%s%s",
+              finished->installed ? finished->installed : "unknown path",
+              finished->file ? finished->file : "file",
+              finished->imported ? "yes" : "no",
+              finished->import_error != NULL ? " import_error=" : "",
+              finished->import_error != NULL ? finished->import_error : "");
     }
 
   gtk_dialog_response (GTK_DIALOG (dialog), GTK_RESPONSE_OK);
 }
 
-static void
-on_store_install_clicked (GtkButton *button, CnWindow *self)
+static GtkWidget *
+create_install_dialog (CnWindow *self, const gchar *heading,
+                       GtkWidget **label_out, GtkWidget **bar_out)
 {
-  StoreModRef *ref = g_object_get_data (G_OBJECT (button), "store-mod");
-
-  if (ref == NULL)
-    return;
-
-  CnSettings *settings = cn_settings_load ();
-  CnNexusToken *token = cn_nexus_token_load ();
-  gboolean has_key = settings->api_key != NULL && *settings->api_key != '\0';
-
-  if ((token == NULL || !token->premium) && !has_key)
-    {
-      if (token != NULL)
-        {
-          open_store_file_page (ref->mod_id);
-          show_message (
-            self, GTK_MESSAGE_INFO, "Free Nexus account",
-            "Nexus does not allow direct downloads for free accounts. The mod "
-            "page opened in your browser with the files tab selected.\n\n"
-            "Choose a file and press “Download with manager”; Cyber Nexus "
-            "handles the nxm:// download, then install it from the Files page. "
-            "Premium accounts install in one click.");
-        }
-      else
-        {
-          gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "settings");
-          show_message (
-            self, GTK_MESSAGE_INFO, "Sign in to install",
-            "Sign in to Nexus from Settings to install mods from the store. "
-            "A personal API key also works as a development fallback.");
-        }
-
-      cn_nexus_token_free (token);
-      cn_settings_free (settings);
-      return;
-    }
-
-  gchar *downloads = downloads_dir ();
   GtkWidget *dialog = gtk_dialog_new_with_buttons (
     "Installing from Nexus", GTK_WINDOW (self),
     GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
     NULL, NULL, NULL);
   GtkWidget *content = gtk_dialog_get_content_area (GTK_DIALOG (dialog));
   GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 10);
-  GtkWidget *title = gtk_label_new (NULL);
+  GtkWidget *title = gtk_label_new (heading);
   GtkWidget *label = gtk_label_new ("Preparing the download…");
   GtkWidget *bar = gtk_progress_bar_new ();
-  gchar *heading = g_strdup_printf ("Installing %s",
-                                    ref->name != NULL ? ref->name : "mod");
 
-  gtk_label_set_text (GTK_LABEL (title), heading);
   gtk_label_set_xalign (GTK_LABEL (title), 0.0f);
   gtk_style_context_add_class (gtk_widget_get_style_context (title),
                                "cn-row-title");
@@ -3594,14 +3607,44 @@ on_store_install_clicked (GtkButton *button, CnWindow *self)
   gtk_dialog_set_default_response (GTK_DIALOG (dialog), GTK_RESPONSE_OK);
   gtk_window_set_deletable (GTK_WINDOW (dialog), FALSE);
 
-  StoreInstallRequest *request = g_new0 (StoreInstallRequest, 1);
-  request->mod_id = ref->mod_id;
-  request->name = g_strdup (ref->name);
-  request->author = g_strdup (ref->author);
-  request->version = g_strdup (ref->version);
-  request->mods_dir = g_strdup (self->mods_dir);
-  request->downloads_dir = g_strdup (downloads);
-  request->api_key = has_key ? g_strdup (settings->api_key) : NULL;
+  if (label_out != NULL)
+    *label_out = label;
+
+  if (bar_out != NULL)
+    *bar_out = bar;
+
+  return dialog;
+}
+
+static StoreInstallResult *
+copy_install_result (const StoreInstallResult *source)
+{
+  StoreInstallResult *copy = g_new0 (StoreInstallResult, 1);
+
+  if (source == NULL)
+    return copy;
+
+  copy->name = g_strdup (source->name);
+  copy->installed = g_strdup (source->installed);
+  copy->file = g_strdup (source->file);
+  copy->error = g_strdup (source->error);
+  copy->import_error = g_strdup (source->import_error);
+  copy->needs_premium = source->needs_premium;
+  copy->imported = source->imported;
+  copy->added = source->added;
+  copy->skipped = source->skipped;
+  return copy;
+}
+
+static StoreInstallResult *
+run_store_install_dialog (CnWindow *self,
+                          StoreInstallRequest *request,
+                          const gchar *heading)
+{
+  GtkWidget *label = NULL;
+  GtkWidget *bar = NULL;
+  GtkWidget *dialog = create_install_dialog (self, heading, &label, &bar);
+
   request->bar = g_object_ref (bar);
   request->label = g_object_ref (label);
 
@@ -3613,42 +3656,266 @@ on_store_install_clicked (GtkButton *button, CnWindow *self)
 
   gtk_dialog_run (GTK_DIALOG (dialog));
 
-  StoreInstallResult *finished = g_object_get_data (G_OBJECT (dialog),
-                                                    "install-result");
-  gboolean ok = finished != NULL && finished->error == NULL;
-  gchar *installed_path = g_strdup (finished != NULL ? finished->installed
-                                                     : NULL);
-  gchar *install_error = g_strdup (finished != NULL ? finished->error : NULL);
+  StoreInstallResult *stored = g_object_get_data (G_OBJECT (dialog),
+                                                  "install-result");
+  StoreInstallResult *result = copy_install_result (stored);
 
   gtk_widget_destroy (dialog);
+  return result;
+}
 
-  if (ok)
+static void
+show_install_result (CnWindow *self, const StoreInstallResult *finished)
+{
+  if (finished == NULL)
     {
-      gchar *name = g_strdup (ref->name != NULL ? ref->name : "The mod");
-
-      refresh_data (self);
-      gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "files");
-
-      gchar *detail = g_strdup_printf (
-        "%s was installed into the Cyber Nexus mod library.\n%s",
-        name, installed_path != NULL ? installed_path : "");
-      show_message (self, GTK_MESSAGE_INFO, "Mod installed", detail);
-      g_free (detail);
-      g_free (name);
+      show_message (self, GTK_MESSAGE_ERROR, "Install failed",
+                    "The install worker returned no result.");
+      return;
     }
-  else
+
+  if (finished->error != NULL)
     {
       gchar *detail = g_strdup_printf (
         "%s\n\nThe archive stays in Downloads if it was fetched, so you can "
         "retry or install it from the Files page.",
-        install_error != NULL ? install_error
-                              : "The mod could not be installed.");
+        finished->error);
       show_message (self, GTK_MESSAGE_ERROR, "Install failed", detail);
       g_free (detail);
+      return;
     }
 
-  g_free (installed_path);
-  g_free (install_error);
+  const gchar *name = finished->name != NULL && *finished->name != '\0'
+                        ? finished->name : "The mod";
+  GString *detail = g_string_new (NULL);
+
+  g_string_append_printf (detail,
+                          "%s was installed into the Cyber Nexus mod "
+                          "library.\n%s",
+                          name,
+                          finished->installed != NULL
+                            ? finished->installed : "");
+
+  if (finished->imported)
+    {
+      g_string_append_printf (
+        detail,
+        "\n\nImported into Cyberpunk 2077 with the deployment journal: %u new "
+        "file%s, %u already present.",
+        finished->added, finished->added == 1 ? "" : "s", finished->skipped);
+    }
+  else if (finished->import_error != NULL)
+    {
+      g_string_append_printf (
+        detail,
+        "\n\nIt could not be imported into the game automatically:\n%s\n\n"
+        "Nothing unmanaged was overwritten. Resolve the conflict and deploy "
+        "from the Dashboard, or check the log for details.",
+        finished->import_error);
+    }
+  else
+    {
+      g_string_append (
+        detail,
+        "\n\nNo Cyberpunk 2077 install was detected, so the mod was not "
+        "imported into the game.");
+    }
+
+  GtkMessageType type = finished->import_error != NULL ? GTK_MESSAGE_WARNING
+                                                        : GTK_MESSAGE_INFO;
+  const gchar *title = finished->imported ? "Mod installed & imported"
+                     : finished->import_error != NULL
+                       ? "Installed; import needs attention"
+                       : "Mod installed";
+
+  g_info ("UI action result: %s (%s) imported=%s", title, name,
+          finished->imported ? "yes" : "no");
+  show_message (self, type, title, detail->str);
+  g_string_free (detail, TRUE);
+
+  refresh_data (self);
+
+  if (self->stack != NULL)
+    gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "files");
+}
+
+static void
+free_premium_handoff (CnWindow *self, gint64 mod_id)
+{
+  open_store_file_page (mod_id);
+  show_message (
+    self, GTK_MESSAGE_INFO, "Free Nexus account",
+    "Nexus does not allow direct CDN downloads for free accounts. The mod "
+    "page opened in your browser with the files tab selected.\n\n"
+    "Choose a file and press “Download with manager”. Your browser sends an "
+    "nxm:// link to Cyber Nexus, which downloads the archive, installs it in "
+    "the library and imports it into Cyberpunk through the deployment "
+    "journal. Premium accounts install in one click.");
+}
+
+static void
+on_store_install_clicked (GtkButton *button, CnWindow *self)
+{
+  StoreModRef *ref = g_object_get_data (G_OBJECT (button), "store-mod");
+
+  if (ref == NULL)
+    return;
+
+  g_info ("UI action: install requested for mod %lld (%s)",
+          (long long) ref->mod_id,
+          ref->name != NULL ? ref->name : "unknown");
+
+  CnSettings *settings = cn_settings_load ();
+  CnNexusToken *token = cn_nexus_token_load ();
+  gboolean has_key = settings->api_key != NULL && *settings->api_key != '\0';
+  gboolean token_premium = token != NULL && token->premium;
+
+  if (token != NULL && !token_premium)
+    {
+      g_info ("Store install: OAuth account is not Premium; using browser "
+              "nxm handoff");
+      free_premium_handoff (self, ref->mod_id);
+      cn_nexus_token_free (token);
+      cn_settings_free (settings);
+      return;
+    }
+
+  if (token == NULL && !has_key)
+    {
+      g_info ("Store install: not signed in");
+      gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "settings");
+      show_message (
+        self, GTK_MESSAGE_INFO, "Sign in to install",
+        "Sign in to Nexus from Settings to install mods from the store. "
+        "A personal API key also works as a development fallback.");
+      cn_nexus_token_free (token);
+      cn_settings_free (settings);
+      return;
+    }
+
+  gchar *downloads = downloads_dir ();
+  gchar *heading = g_strdup_printf ("Installing %s",
+                                    ref->name != NULL ? ref->name : "mod");
+  StoreInstallRequest *request = g_new0 (StoreInstallRequest, 1);
+
+  request->mod_id = ref->mod_id;
+  request->name = g_strdup (ref->name);
+  request->author = g_strdup (ref->author);
+  request->version = g_strdup (ref->version);
+  request->mods_dir = g_strdup (self->mods_dir);
+  request->downloads_dir = g_strdup (downloads);
+  request->game_path = self->game != NULL
+                         ? g_strdup (self->game->game_path) : NULL;
+
+  /* Prefer the OAuth token so it can refresh automatically; only pass the API
+   * key when there is no stored OAuth token. */
+  request->api_key = token == NULL && has_key
+                       ? g_strdup (settings->api_key) : NULL;
+
+  g_info ("Store install request: mod=%lld file=auto auth=%s game=%s",
+          (long long) ref->mod_id,
+          request->api_key != NULL ? "api-key" : "oauth-token",
+          request->game_path != NULL ? request->game_path : "(none)");
+
+  StoreInstallResult *finished = run_store_install_dialog (self, request,
+                                                           heading);
+
+  if (finished != NULL && finished->needs_premium)
+    {
+      g_info ("Store install: API key account is not Premium; falling back "
+              "to browser nxm handoff");
+      free_premium_handoff (self, ref->mod_id);
+    }
+  else
+    {
+      show_install_result (self, finished);
+    }
+
+  store_install_result_free (finished);
+  g_free (heading);
+  g_free (downloads);
+  cn_nexus_token_free (token);
+  cn_settings_free (settings);
+}
+
+static void
+start_nxm_install (CnWindow *self,
+                   gint64 mod_id,
+                   gint64 file_id,
+                   const gchar *key,
+                   gint64 expires)
+{
+  g_info ("nxm install: mod=%lld file=%lld key=%s expires=%lld",
+          (long long) mod_id, (long long) file_id,
+          key != NULL && *key != '\0' ? "present" : "missing",
+          (long long) expires);
+
+  CnSettings *settings = cn_settings_load ();
+  CnNexusToken *token = cn_nexus_token_load ();
+  gboolean has_key = settings->api_key != NULL && *settings->api_key != '\0';
+
+  if (token == NULL && !has_key)
+    {
+      g_info ("nxm install: no credentials available");
+      gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "settings");
+      show_message (
+        self, GTK_MESSAGE_INFO, "Sign in to download nxm links",
+        "Cyber Nexus needs a Nexus OAuth sign-in or a personal API key in "
+        "Settings to resolve the nxm:// download link. Re-open the link from "
+        "Nexus after signing in.");
+      cn_nexus_token_free (token);
+      cn_settings_free (settings);
+      return;
+    }
+
+  gchar *downloads = downloads_dir ();
+  gchar *heading = g_strdup_printf ("Downloading Nexus file %lld",
+                                    (long long) file_id);
+  StoreInstallRequest *request = g_new0 (StoreInstallRequest, 1);
+
+  request->mod_id = mod_id;
+  request->file_id = file_id;
+  request->nxm_key = g_strdup (key != NULL ? key : "");
+  request->nxm_expires = expires;
+  request->mods_dir = g_strdup (self->mods_dir);
+  request->downloads_dir = g_strdup (downloads);
+  request->game_path = self->game != NULL
+                         ? g_strdup (self->game->game_path) : NULL;
+  request->api_key = token == NULL && has_key
+                       ? g_strdup (settings->api_key) : NULL;
+
+  g_info ("nxm install request: auth=%s mods_dir=%s game=%s",
+          request->api_key != NULL ? "api-key" : "oauth-token",
+          request->mods_dir != NULL ? request->mods_dir : "(none)",
+          request->game_path != NULL ? request->game_path : "(none)");
+
+  StoreInstallResult *finished = run_store_install_dialog (self, request,
+                                                           heading);
+
+  if (finished != NULL && finished->needs_premium)
+    {
+      gchar *page = cn_nexus_file_page_url (mod_id, file_id);
+      GError *launch_error = NULL;
+      g_app_info_launch_default_for_uri (page, NULL, &launch_error);
+      g_clear_error (&launch_error);
+
+      gchar *detail = g_strdup_printf (
+        "The nxm:// link was rejected or has expired.\n%s\n\nOpen the file "
+        "page and press “Download with manager” again to generate a fresh "
+        "nxm:// link:\n%s",
+        finished->error != NULL ? finished->error
+                                : "Nexus requires a fresh link.",
+        page);
+      show_message (self, GTK_MESSAGE_WARNING, "Nexus link expired", detail);
+      g_free (detail);
+      g_free (page);
+    }
+  else
+    {
+      show_install_result (self, finished);
+    }
+
+  store_install_result_free (finished);
   g_free (heading);
   g_free (downloads);
   cn_nexus_token_free (token);
@@ -3658,6 +3925,7 @@ on_store_install_clicked (GtkButton *button, CnWindow *self)
 static void
 on_store_uninstall_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: uninstall store mod");
   StoreModRef *ref = g_object_get_data (G_OBJECT (button), "store-mod");
 
   if (ref == NULL)
@@ -3669,15 +3937,10 @@ on_store_uninstall_clicked (GtkButton *button, CnWindow *self)
                       g_file_test (journal, G_FILE_TEST_IS_REGULAR);
   g_free (journal);
 
-  if (deployed)
-    {
-      show_message (
-        self, GTK_MESSAGE_WARNING, "Undeploy before removing mods",
-        "A deployment journal is present. Undeploy the current selection from "
-        "the Dashboard first, otherwise the game would keep files from a mod "
-        "that is no longer in the library.");
-      return;
-    }
+  g_info ("Store uninstall request: mod=%" G_GINT64_FORMAT " name=%s "
+          "deployed=%s", ref->mod_id,
+          ref->name != NULL ? ref->name : "(unnamed)",
+          deployed ? "yes" : "no");
 
   GtkWidget *dialog = gtk_message_dialog_new (
     GTK_WINDOW (self), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -3685,12 +3948,17 @@ on_store_uninstall_clicked (GtkButton *button, CnWindow *self)
     "Remove %s from the mod library?", ref->name != NULL ? ref->name : "mod");
   gtk_message_dialog_format_secondary_text (
     GTK_MESSAGE_DIALOG (dialog),
-    "Cyber Nexus removes only folders whose meta.ini reports this Nexus mod "
-    "id. Nothing outside the mod library is touched.");
+    deployed
+      ? "Cyber Nexus removes only folders whose meta.ini reports this Nexus "
+        "mod id, and removes the game files recorded in the deployment journal "
+        "for those folders. Unmanaged game files are never touched."
+      : "Cyber Nexus removes only folders whose meta.ini reports this Nexus "
+        "mod id. Nothing outside the mod library is touched.");
   gtk_dialog_add_button (GTK_DIALOG (dialog), "Remove", GTK_RESPONSE_ACCEPT);
 
   if (gtk_dialog_run (GTK_DIALOG (dialog)) != GTK_RESPONSE_ACCEPT)
     {
+      g_info ("Store uninstall: cancelled by user");
       gtk_widget_destroy (dialog);
       return;
     }
@@ -3698,6 +3966,46 @@ on_store_uninstall_clicked (GtkButton *button, CnWindow *self)
   gtk_widget_destroy (dialog);
 
   GError *error = NULL;
+  gboolean removed_deployed = FALSE;
+
+  if (deployed && self->game != NULL && self->game->game_path != NULL &&
+      self->mods_dir != NULL)
+    {
+      GPtrArray *mods = cn_mods_scan (self->mods_dir, NULL);
+
+      for (guint i = 0; i < mods->len; i++)
+        {
+          CnMod *mod = g_ptr_array_index (mods, i);
+
+          if (mod->mod_id != ref->mod_id)
+            continue;
+
+          if (!cn_deployment_remove_source (self->game->game_path, mod->path,
+                                            &error))
+            {
+              g_warning ("Store uninstall: cannot remove deployed files for "
+                         "%s: %s", mod->path,
+                         error != NULL ? error->message : "unknown error");
+              gchar *detail = g_strdup_printf (
+                "The mod was not removed because its deployed game files "
+                "could not be cleaned up:\n%s",
+                error != NULL ? error->message : "Unknown error");
+              show_message (self, GTK_MESSAGE_ERROR,
+                            "Cannot remove deployed mod", detail);
+              g_free (detail);
+              g_clear_error (&error);
+              cn_mods_free (mods);
+              return;
+            }
+
+          removed_deployed = TRUE;
+          g_info ("Store uninstall: removed journalled game files from %s",
+                  mod->path);
+        }
+
+      cn_mods_free (mods);
+    }
+
   guint removed = cn_store_uninstall (ref->mod_id, self->mods_dir, &error);
 
   if (removed == 0)
@@ -3714,8 +4022,15 @@ on_store_uninstall_clicked (GtkButton *button, CnWindow *self)
   refresh_data (self);
 
   gchar *detail = g_strdup_printf (
-    "Removed %u folder%s for %s from the mod library.",
-    removed, removed == 1 ? "" : "s", name);
+    "Removed %u folder%s for %s from the mod library.%s",
+    removed, removed == 1 ? "" : "s", name,
+    removed_deployed
+      ? " The game files recorded in the deployment journal for this mod were "
+        "removed too."
+      : "");
+  g_info ("Store uninstall: removed %u folder(s) for mod %" G_GINT64_FORMAT
+          " deployed_cleanup=%s", removed, ref->mod_id,
+          removed_deployed ? "yes" : "no");
   show_message (self, GTK_MESSAGE_INFO, "Mod removed", detail);
   g_free (detail);
   g_free (name);
@@ -3961,32 +4276,65 @@ populate_store (CnWindow *self)
 
   clear_store_list (self);
 
-  if (self->store_mods == NULL || self->store_mods->len == 0)
+  guint visible = 0;
+  guint hidden = 0;
+
+  if (self->store_mods != NULL)
     {
+      for (guint i = 0; i < self->store_mods->len; i++)
+        {
+          CnStoreMod *mod = g_ptr_array_index (self->store_mods, i);
+
+          if (self->store_hide_adult && mod->adult)
+            {
+              hidden++;
+              continue;
+            }
+
+          gtk_flow_box_insert (GTK_FLOW_BOX (self->store_list),
+                               build_store_card (self, mod), -1);
+          visible++;
+        }
+    }
+
+  if (visible == 0)
+    {
+      const gchar *title_text;
+      const gchar *hint_text;
+
+      if (self->store_mods != NULL && hidden > 0)
+        {
+          title_text = "Adult content hidden";
+          hint_text = "Every mod on this page is hidden by the adult-content "
+                      "filter. Turn off “Hide 18+” to show them.";
+        }
+      else if (self->store_loaded)
+        {
+          title_text = "No mods match these filters";
+          hint_text = "Try a different search term, category or sort order.";
+        }
+      else
+        {
+          title_text = "Browse Nexus mods";
+          hint_text = "Use search and filters to find Cyberpunk 2077 mods on "
+                      "Nexus.";
+        }
+
       GtkWidget *empty = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
       GtkWidget *icon = gtk_image_new_from_icon_name (
         "system-search-symbolic", GTK_ICON_SIZE_DIALOG);
-      GtkWidget *title = gtk_label_new ("No mods found");
-      GtkWidget *hint = make_dim_label (
-        "Search for a mod, or browse what Cyberpunk 2077 players are using on Nexus.");
+      GtkWidget *title = gtk_label_new (title_text);
+      GtkWidget *hint = make_dim_label (hint_text);
       gtk_widget_set_halign (empty, GTK_ALIGN_CENTER);
       gtk_widget_set_valign (empty, GTK_ALIGN_CENTER);
       gtk_widget_set_margin_top (empty, 36);
       gtk_label_set_justify (GTK_LABEL (hint), GTK_JUSTIFY_CENTER);
+      gtk_label_set_line_wrap (GTK_LABEL (hint), TRUE);
       gtk_style_context_add_class (gtk_widget_get_style_context (title), "cn-stat-value");
       gtk_box_pack_start (GTK_BOX (empty), icon, FALSE, FALSE, 0);
       gtk_box_pack_start (GTK_BOX (empty), title, FALSE, FALSE, 0);
       gtk_box_pack_start (GTK_BOX (empty), hint, FALSE, FALSE, 0);
       gtk_container_add (GTK_CONTAINER (self->store_list), empty);
-      gtk_widget_show_all (self->store_list);
-      return;
-    }
-
-  for (guint i = 0; i < self->store_mods->len; i++)
-    {
-      CnStoreMod *mod = g_ptr_array_index (self->store_mods, i);
-      gtk_flow_box_insert (GTK_FLOW_BOX (self->store_list),
-                           build_store_card (self, mod), -1);
     }
 
   gtk_widget_show_all (self->store_list);
@@ -3996,6 +4344,9 @@ typedef struct
 {
   gchar *query;
   gchar *sort;
+  gchar *category;
+  gboolean hide_adult;
+  guint count;
   guint offset;
   gboolean append;
 } StoreSearchRequest;
@@ -4004,6 +4355,7 @@ typedef struct
 {
   GPtrArray *mods;
   gchar *error;
+  guint total_count;
   gboolean append;
 } StoreSearchResult;
 
@@ -4015,6 +4367,7 @@ store_search_request_free (StoreSearchRequest *request)
 
   g_free (request->query);
   g_free (request->sort);
+  g_free (request->category);
   g_free (request);
 }
 
@@ -4031,6 +4384,33 @@ store_search_result_free (StoreSearchResult *result)
   g_free (result);
 }
 
+static void clear_list_box (GtkWidget *list);
+static void update_store_pager (CnWindow *self);
+static void start_store_search (CnWindow *self,
+                                const gchar *query,
+                                const gchar *sort,
+                                guint page,
+                                gboolean reset_page);
+
+static guint
+store_visible_count (CnWindow *self)
+{
+  if (self->store_mods == NULL)
+    return 0;
+
+  guint count = 0;
+
+  for (guint i = 0; i < self->store_mods->len; i++)
+    {
+      CnStoreMod *mod = g_ptr_array_index (self->store_mods, i);
+
+      if (!(self->store_hide_adult && mod->adult))
+        count++;
+    }
+
+  return count;
+}
+
 static void
 store_search_worker (GTask *task,
                      gpointer source,
@@ -4044,8 +4424,10 @@ store_search_worker (GTask *task,
   StoreSearchResult *result = g_new0 (StoreSearchResult, 1);
   GError *error = NULL;
 
-  result->mods = cn_store_search (request->query, request->sort, 24,
-                                  request->offset, &error);
+  result->mods = cn_store_search (request->query, request->sort,
+                                  request->category, request->hide_adult,
+                                  request->count, request->offset,
+                                  &result->total_count, &error);
   result->append = request->append;
 
   if (result->mods == NULL)
@@ -4082,7 +4464,19 @@ on_store_search_finished (GObject *source,
                                            : "Nexus search failed";
       g_warning ("Nexus store search failed: %s", message);
       gtk_label_set_text (GTK_LABEL (self->store_status), message);
+      update_store_pager (self);
       g_clear_error (&error);
+
+      if (self->store_pending)
+        {
+          self->store_pending = FALSE;
+          start_store_search (self,
+                              gtk_entry_get_text (GTK_ENTRY (self->store_search)),
+                              gtk_combo_box_get_active_id (
+                                GTK_COMBO_BOX (self->store_sort)),
+                              0, TRUE);
+        }
+
       return;
     }
 
@@ -4090,45 +4484,79 @@ on_store_search_finished (GObject *source,
     {
       g_warning ("Nexus store search failed: %s", finished->error);
       gtk_label_set_text (GTK_LABEL (self->store_status), finished->error);
+      update_store_pager (self);
+
+      if (self->store_pending)
+        {
+          self->store_pending = FALSE;
+          start_store_search (self,
+                              gtk_entry_get_text (GTK_ENTRY (self->store_search)),
+                              gtk_combo_box_get_active_id (
+                                GTK_COMBO_BOX (self->store_sort)),
+                              0, TRUE);
+        }
+
       return;
     }
 
-  if (!finished->append)
-    {
-      g_clear_pointer (&self->store_mods, cn_store_mods_free);
-      self->store_mods = finished->mods;
-      finished->mods = NULL;
-    }
-  else
-    {
-      if (self->store_mods == NULL)
-        self->store_mods = g_ptr_array_new_with_free_func (NULL);
+  g_clear_pointer (&self->store_mods, cn_store_mods_free);
+  self->store_mods = finished->mods;
+  finished->mods = NULL;
 
-      for (guint i = 0; i < finished->mods->len; i++)
-        g_ptr_array_add (self->store_mods,
-                         g_ptr_array_index (finished->mods, i));
+  guint count = self->store_mods != NULL ? self->store_mods->len : 0;
+  guint visible = store_visible_count (self);
+  guint page_size = self->store_page_size > 0
+                      ? self->store_page_size
+                      : CN_SETTINGS_DEFAULT_STORE_PAGE_SIZE;
 
-      /* The elements now belong to the window; drop the result array without
-       * freeing them. */
-      g_ptr_array_set_size (finished->mods, 0);
-    }
+  self->store_total_count = finished->total_count;
+  self->store_total_pages = self->store_total_count > 0
+                              ? (self->store_total_count + page_size - 1) /
+                                page_size
+                              : 0;
+
+  /* If the API omitted totalCount, fall back to the old has-next heuristic. */
+  if (self->store_total_pages == 0 && count > 0)
+    self->store_total_pages = self->store_page + 1;
 
   self->store_loaded = TRUE;
-  self->store_offset = self->store_mods->len;
-
   populate_store (self);
 
-  guint count = self->store_mods->len;
-  gchar *status = g_strdup_printf (
-    "%u mod%s loaded · %s", count, count == 1 ? "" : "s",
-    self->store_query != NULL && *self->store_query != '\0'
-      ? "search results" : "popular on Nexus");
-  gtk_label_set_text (GTK_LABEL (self->store_status), status);
-  g_free (status);
-  g_info ("Nexus store loaded %u mods", count);
+  GString *status = g_string_new (NULL);
 
-  if (self->store_load_more != NULL)
-    gtk_widget_set_sensitive (self->store_load_more, count >= 24);
+  g_string_append_printf (status, "Page %u", self->store_page + 1);
+
+  if (self->store_total_pages > 0)
+    g_string_append_printf (status, " of %u", self->store_total_pages);
+
+  g_string_append_printf (status, " · %u mod%s shown", visible,
+                          visible == 1 ? "" : "s");
+
+  if (self->store_total_count > 0)
+    g_string_append_printf (status, " · %u matching total",
+                            self->store_total_count);
+  else if (self->store_query != NULL && *self->store_query != '\0')
+    g_string_append (status, " · matching search");
+  else
+    g_string_append (status, " · from Nexus");
+
+  gtk_label_set_text (GTK_LABEL (self->store_status), status->str);
+  g_string_free (status, TRUE);
+
+  g_info ("Nexus store page %u loaded (%u returned, %u visible, total %u, "
+          "pages %u)", self->store_page + 1, count, visible,
+          self->store_total_count, self->store_total_pages);
+  update_store_pager (self);
+
+  if (self->store_pending)
+    {
+      self->store_pending = FALSE;
+      start_store_search (self,
+                          gtk_entry_get_text (GTK_ENTRY (self->store_search)),
+                          gtk_combo_box_get_active_id (
+                            GTK_COMBO_BOX (self->store_sort)),
+                          0, TRUE);
+    }
 }
 
 static gboolean settings_has_api_key (void);
@@ -4145,15 +4573,100 @@ store_is_signed_in (CnWindow *self)
   return signed_in;
 }
 
+static const gchar *
+current_store_category (CnWindow *self)
+{
+  if (self->store_category == NULL)
+    return NULL;
+
+  const gchar *id = gtk_combo_box_get_active_id (
+    GTK_COMBO_BOX (self->store_category));
+
+  return (id != NULL && *id != '\0') ? id : NULL;
+}
+
+static void
+persist_hide_adult_preference (gboolean hide)
+{
+  CnSettings *settings = cn_settings_load ();
+
+  if (settings == NULL)
+    return;
+
+  if (settings->hide_adult != hide)
+    {
+      settings->hide_adult = hide;
+      GError *error = NULL;
+
+      if (cn_settings_save (settings, &error))
+        g_info ("Store preference saved: hide_adult=%s",
+                hide ? "true" : "false");
+      else
+        {
+          g_warning ("Cannot save hide_adult preference: %s",
+                     error != NULL ? error->message : "unknown error");
+          g_clear_error (&error);
+        }
+    }
+
+  cn_settings_free (settings);
+}
+
+static void
+update_store_pager (CnWindow *self)
+{
+  guint page = MAX (1u, self->store_page + 1);
+  gchar *text;
+
+  if (self->store_total_pages > 0)
+    text = g_strdup_printf ("Page %u of %u", page,
+                            MAX (page, self->store_total_pages));
+  else
+    text = g_strdup_printf ("Page %u", page);
+
+  if (self->store_page_label != NULL)
+    gtk_label_set_text (GTK_LABEL (self->store_page_label), text);
+  g_free (text);
+
+  if (self->store_prev != NULL)
+    gtk_widget_set_sensitive (self->store_prev,
+                              !self->store_loading && self->store_page > 0);
+
+  gboolean has_next = FALSE;
+
+  if (!self->store_loading)
+    {
+      if (self->store_total_pages > 0)
+        has_next = self->store_page + 1 < self->store_total_pages;
+      else if (self->store_mods != NULL)
+        {
+          guint page_size = self->store_page_size > 0
+                              ? self->store_page_size
+                              : CN_SETTINGS_DEFAULT_STORE_PAGE_SIZE;
+          has_next = self->store_mods->len == page_size;
+        }
+    }
+
+  if (self->store_next != NULL)
+    gtk_widget_set_sensitive (self->store_next, has_next);
+}
+
 static void
 start_store_search (CnWindow *self,
                     const gchar *query,
                     const gchar *sort,
-                    guint offset,
-                    gboolean append)
+                    guint page,
+                    gboolean reset_page)
 {
-  if (self->store_loading || self->store_search == NULL)
+  if (self->store_search == NULL)
     return;
+
+  if (self->store_loading)
+    {
+      self->store_pending = TRUE;
+      g_info ("Nexus store: queued search request while a page is loading");
+      return;
+    }
 
   if (!store_is_signed_in (self))
     {
@@ -4161,19 +4674,43 @@ start_store_search (CnWindow *self,
       return;
     }
 
+  if (reset_page)
+    page = 0;
+
+  guint page_size = self->store_page_size > 0
+                      ? self->store_page_size
+                      : CN_SETTINGS_DEFAULT_STORE_PAGE_SIZE;
+  const gchar *category = current_store_category (self);
+  gboolean hide_adult = self->store_hide_adult;
+
+  /* Unload the previous page before loading the next one. */
+  if (self->store_mods != NULL)
+    g_info ("Nexus store: unloading page %u (%u mods)",
+            self->store_page + 1, self->store_mods->len);
+
   self->store_loading = TRUE;
-  g_debug ("Nexus search: query=%s sort=%s offset=%u append=%s",
-           query != NULL ? query : "", sort != NULL ? sort : "", offset,
-           append ? "yes" : "no");
+  self->store_page = page;
+  self->store_total_pages = 0;
+  self->store_total_count = 0;
+  self->store_loaded = FALSE;
 
   g_free (self->store_query);
   self->store_query = g_strdup (query != NULL ? query : "");
   g_free (self->store_sort_key);
   self->store_sort_key = g_strdup (sort != NULL ? sort : "downloads");
+  g_free (self->store_category_key);
+  self->store_category_key = g_strdup (category != NULL ? category : "");
 
-  gtk_label_set_text (GTK_LABEL (self->store_status),
-                      append ? "Loading more mods…" : "Searching Nexus…");
-  gtk_widget_set_sensitive (self->store_load_more, FALSE);
+  g_info ("Nexus store: loading page %u (query=\"%s\", sort=%s, category=%s, "
+          "hide_adult=%s, page_size=%u, offset=%u)",
+          page + 1, self->store_query, self->store_sort_key,
+          category != NULL ? category : "(all)",
+          hide_adult ? "yes" : "no", page_size, page * page_size);
+
+  g_clear_pointer (&self->store_mods, cn_store_mods_free);
+  clear_list_box (self->store_list);
+  gtk_label_set_text (GTK_LABEL (self->store_status), "Loading page…");
+  update_store_pager (self);
 
   if (self->store_spinner != NULL)
     gtk_spinner_start (GTK_SPINNER (self->store_spinner));
@@ -4181,8 +4718,11 @@ start_store_search (CnWindow *self,
   StoreSearchRequest *request = g_new0 (StoreSearchRequest, 1);
   request->query = g_strdup (self->store_query);
   request->sort = g_strdup (self->store_sort_key);
-  request->offset = offset;
-  request->append = append;
+  request->category = g_strdup (category != NULL ? category : "");
+  request->hide_adult = hide_adult;
+  request->count = page_size;
+  request->offset = page * page_size;
+  request->append = FALSE;
 
   GTask *task = g_task_new (self, NULL, on_store_search_finished, NULL);
   g_task_set_task_data (task, request,
@@ -4195,56 +4735,121 @@ static void
 on_store_search_clicked (GtkButton *button, CnWindow *self)
 {
   (void) button;
-
-  const gchar *query = gtk_entry_get_text (GTK_ENTRY (self->store_search));
-  const gchar *sort = gtk_combo_box_get_active_id (GTK_COMBO_BOX (
-    self->store_sort));
-
-  start_store_search (self, query, sort, 0, FALSE);
+  g_info ("UI action: store search clicked");
+  start_store_search (self,
+                      gtk_entry_get_text (GTK_ENTRY (self->store_search)),
+                      gtk_combo_box_get_active_id (GTK_COMBO_BOX (self->store_sort)),
+                      0, TRUE);
 }
 
 static void
 on_store_search_activated (GtkEntry *entry, CnWindow *self)
 {
   (void) entry;
-
-  const gchar *query = gtk_entry_get_text (GTK_ENTRY (self->store_search));
-  const gchar *sort = gtk_combo_box_get_active_id (GTK_COMBO_BOX (
-    self->store_sort));
-
-  start_store_search (self, query, sort, 0, FALSE);
+  g_info ("UI action: store search activated");
+  start_store_search (self,
+                      gtk_entry_get_text (GTK_ENTRY (self->store_search)),
+                      gtk_combo_box_get_active_id (GTK_COMBO_BOX (self->store_sort)),
+                      0, TRUE);
 }
 
 static void
 on_store_sort_changed (GtkComboBox *combo, CnWindow *self)
 {
-  (void) combo;
-
-  if (self->store_search == NULL ||
-      gtk_entry_get_text (GTK_ENTRY (self->store_search)) == NULL)
+  if (self->store_search == NULL)
     return;
 
-  const gchar *query = gtk_entry_get_text (GTK_ENTRY (self->store_search));
-  const gchar *sort = gtk_combo_box_get_active_id (GTK_COMBO_BOX (
-    self->store_sort));
-
-  start_store_search (self, query, sort, 0, FALSE);
+  const gchar *sort = gtk_combo_box_get_active_id (combo);
+  g_info ("UI action: store sort changed to %s",
+          sort != NULL ? sort : "downloads");
+  start_store_search (self,
+                      gtk_entry_get_text (GTK_ENTRY (self->store_search)),
+                      sort, 0, TRUE);
 }
 
 static void
-on_store_load_more_clicked (GtkButton *button, CnWindow *self)
+on_store_category_changed (GtkComboBox *combo, CnWindow *self)
+{
+  if (self->updating_store_filters || self->store_search == NULL)
+    return;
+
+  const gchar *category = gtk_combo_box_get_active_id (combo);
+  g_info ("UI action: store category changed to %s",
+          category != NULL && *category != '\0' ? category : "all");
+  start_store_search (self,
+                      gtk_entry_get_text (GTK_ENTRY (self->store_search)),
+                      gtk_combo_box_get_active_id (GTK_COMBO_BOX (self->store_sort)),
+                      0, TRUE);
+}
+
+static void
+on_store_hide_adult_toggled (GtkToggleButton *toggle, CnWindow *self)
+{
+  if (self->updating_store_filters)
+    return;
+
+  gboolean active = gtk_toggle_button_get_active (toggle);
+  self->store_hide_adult = active;
+
+  if (self->check_hide_adult != NULL)
+    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON (self->check_hide_adult),
+                                  active);
+
+  g_info ("UI action: hide adult content %s",
+          active ? "enabled" : "disabled");
+  persist_hide_adult_preference (active);
+
+  if (self->store_search != NULL)
+    start_store_search (self,
+                        gtk_entry_get_text (GTK_ENTRY (self->store_search)),
+                        gtk_combo_box_get_active_id (GTK_COMBO_BOX (self->store_sort)),
+                        0, TRUE);
+}
+
+static void
+on_store_prev_clicked (GtkButton *button, CnWindow *self)
 {
   (void) button;
 
+  if (self->store_page == 0)
+    return;
+
+  g_info ("UI action: store previous page (to page %u)",
+          self->store_page);
   start_store_search (self, self->store_query, self->store_sort_key,
-                      self->store_offset, TRUE);
+                      self->store_page - 1, FALSE);
+}
+
+static void
+on_store_next_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+
+  if (self->store_total_pages > 0 &&
+      self->store_page + 1 >= self->store_total_pages)
+    {
+      g_info ("UI action: store next page ignored (already on last page)");
+      return;
+    }
+
+  g_info ("UI action: store next page (to page %u)", self->store_page + 2);
+  start_store_search (self, self->store_query, self->store_sort_key,
+                      self->store_page + 1, FALSE);
+}
+
+static void
+open_settings_page (CnWindow *self)
+{
+  g_info ("UI action: open settings");
+  gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "settings");
 }
 
 static void
 on_store_open_settings (GtkButton *button, CnWindow *self)
 {
   (void) button;
-  gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "settings");
+  g_info ("UI action: open settings from store gate");
+  open_settings_page (self);
 }
 
 static GtkWidget *
@@ -4311,6 +4916,24 @@ build_store (CnWindow *self)
   g_signal_connect (self->store_sort, "changed",
                     G_CALLBACK (on_store_sort_changed), self);
 
+  self->store_category = gtk_combo_box_text_new ();
+  gtk_combo_box_text_append (GTK_COMBO_BOX_TEXT (self->store_category),
+                             "", "All categories");
+  static const gchar *const categories[] = {
+    "Adverts", "Animations", "Appearance Change Unlocker Preset",
+    "Armour and Clothing", "Audio", "Gameplay", "Locations",
+    "Miscellaneous", "User Interface", "Utilities", "Vehicles",
+    "Visuals and Graphics", "Weapons", NULL
+  };
+
+  for (guint i = 0; categories[i] != NULL; i++)
+    gtk_combo_box_text_append (GTK_COMBO_BOX_TEXT (self->store_category),
+                               categories[i], categories[i]);
+
+  gtk_combo_box_set_active (GTK_COMBO_BOX (self->store_category), 0);
+  g_signal_connect (self->store_category, "changed",
+                    G_CALLBACK (on_store_category_changed), self);
+
   GtkWidget *search = gtk_button_new_with_label ("Search");
   gtk_style_context_add_class (gtk_widget_get_style_context (search),
                                "suggested-action");
@@ -4319,7 +4942,24 @@ build_store (CnWindow *self)
 
   gtk_box_pack_start (GTK_BOX (toolbar), self->store_search, TRUE, TRUE, 0);
   gtk_box_pack_start (GTK_BOX (toolbar), self->store_sort, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (toolbar), self->store_category, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (toolbar), search, FALSE, FALSE, 0);
+
+  GtkWidget *filter_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
+  self->store_hide_adult_check = gtk_check_button_new_with_label (
+    "Hide 18+ content");
+  gtk_toggle_button_set_active (
+    GTK_TOGGLE_BUTTON (self->store_hide_adult_check),
+    self->store_hide_adult);
+  g_signal_connect (self->store_hide_adult_check, "toggled",
+                    G_CALLBACK (on_store_hide_adult_toggled), self);
+  gtk_box_pack_start (GTK_BOX (filter_row), self->store_hide_adult_check,
+                      FALSE, FALSE, 0);
+  gtk_box_pack_start (
+    GTK_BOX (filter_row),
+    make_dim_label ("Filters are sent to the Nexus catalogue; each page "
+                    "replaces the previous one."),
+    TRUE, TRUE, 0);
 
   GtkWidget *status_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
   self->store_spinner = gtk_spinner_new ();
@@ -4346,17 +4986,25 @@ build_store (CnWindow *self)
   gtk_container_add (GTK_CONTAINER (scroll), self->store_list);
   gtk_widget_set_vexpand (scroll, TRUE);
 
-  self->store_load_more = gtk_button_new_with_label ("Load more");
-  gtk_widget_set_halign (self->store_load_more, GTK_ALIGN_CENTER);
-  gtk_widget_set_sensitive (self->store_load_more, FALSE);
-  g_signal_connect (self->store_load_more, "clicked",
-                    G_CALLBACK (on_store_load_more_clicked), self);
+  GtkWidget *pager = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_widget_set_halign (pager, GTK_ALIGN_CENTER);
+  self->store_prev = gtk_button_new_with_label ("Previous");
+  self->store_page_label = gtk_label_new ("Page 1");
+  self->store_next = gtk_button_new_with_label ("Next");
+  gtk_widget_set_sensitive (self->store_prev, FALSE);
+  gtk_widget_set_sensitive (self->store_next, FALSE);
+  g_signal_connect (self->store_prev, "clicked", G_CALLBACK (on_store_prev_clicked), self);
+  g_signal_connect (self->store_next, "clicked", G_CALLBACK (on_store_next_clicked), self);
+  gtk_box_pack_start (GTK_BOX (pager), self->store_prev, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (pager), self->store_page_label, FALSE, FALSE, 10);
+  gtk_box_pack_start (GTK_BOX (pager), self->store_next, FALSE, FALSE, 0);
 
   GtkWidget *store_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 12);
   gtk_box_pack_start (GTK_BOX (store_box), toolbar, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (store_box), filter_row, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (store_box), status_row, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (store_box), scroll, TRUE, TRUE, 0);
-  gtk_box_pack_start (GTK_BOX (store_box), self->store_load_more, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (store_box), pager, FALSE, FALSE, 0);
 
   self->store_gate_stack = gtk_stack_new ();
   gtk_stack_add_named (GTK_STACK (self->store_gate_stack),
@@ -4368,11 +5016,12 @@ build_store (CnWindow *self)
   gtk_box_pack_start (GTK_BOX (outer), title_row, FALSE, FALSE, 0);
   gtk_box_pack_start (
     GTK_BOX (outer),
-    make_subtitle ("Browse the Nexus catalogue without leaving Cyber Nexus. "
-                   "Premium accounts install the main file in one click; free "
-                   "accounts use Nexus's browser handoff. Cyber Nexus labels "
-                   "non-pack mods as unsupported and never deploys anything "
-                   "automatically."),
+    make_subtitle ("Browse the Nexus catalogue page by page without leaving "
+                   "Cyber Nexus. Premium accounts install the main file in "
+                   "one click; free accounts use Nexus's browser nxm:// "
+                   "handoff, and Cyber Nexus downloads and imports the archive "
+                   "into Cyberpunk through a safe deployment journal. Mods "
+                   "outside the curated pack are unsupported custom mods."),
     FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (outer), self->store_gate_stack, TRUE, TRUE, 0);
 
@@ -4694,6 +5343,7 @@ on_profile_activated (GtkListBox *list, GtkListBoxRow *row, CnWindow *self)
   if (id == NULL || *id == '\0')
     return;
 
+  g_info ("UI action: activate profile %s", id);
   CnSelection *next = cn_selection_for_playstyle (self->pack, id);
 
   if (next == NULL)
@@ -4758,6 +5408,7 @@ on_provider_page_clicked (GtkButton *button, gpointer user_data)
   if (url == NULL)
     return;
 
+  g_info ("UI action: open provider page %s", url);
   GError *error = NULL;
 
   if (!g_app_info_launch_default_for_uri (url, NULL, &error))
@@ -4778,6 +5429,7 @@ on_provider_copy_clicked (GtkButton *button, gpointer user_data)
   if (uri == NULL)
     return;
 
+  g_info ("UI action: copy provider connect link %s", uri);
   GtkClipboard *clipboard = gtk_clipboard_get (GDK_SELECTION_CLIPBOARD);
   gtk_clipboard_set_text (clipboard, uri, -1);
 }
@@ -4808,6 +5460,7 @@ on_provider_connect_clicked (GtkButton *button, CnWindow *self)
   if (server == NULL || *server == '\0')
     return;
 
+  g_info ("UI action: connect provider with server %s", server);
   gchar *uri = expand_connect_uri (template, server);
   GError *error = NULL;
 
@@ -5187,7 +5840,8 @@ build_downloads (CnWindow *self)
                                                         GTK_ICON_SIZE_DIALOG);
   GtkWidget *empty_title = gtk_label_new ("No downloads yet");
   GtkWidget *empty_hint = make_dim_label (
-    "Nexus downloads started from an nxm:// link or the Mods page appear here.");
+    "Nexus archives are downloaded and installed directly from the Store, "
+    "Mods page or an nxm:// link; finished archives stay in this folder.");
   gtk_widget_set_valign (empty, GTK_ALIGN_CENTER);
   gtk_widget_set_halign (empty, GTK_ALIGN_CENTER);
   gtk_label_set_justify (GTK_LABEL (empty_hint), GTK_JUSTIFY_CENTER);
@@ -5220,13 +5874,14 @@ build_downloads (CnWindow *self)
 
   gtk_box_pack_start (GTK_BOX (box), make_title ("Downloads"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box),
-                      make_subtitle ("Premium accounts download directly "
-                                     "inside Cyber Nexus with resume support. "
-                                     "Free accounts use Nexus's browser "
-                                     "handoff: the nxm:// link opens Cyber "
-                                     "Nexus, which then points you at the "
-                                     "file page. Downloads are never "
-                                     "extracted or deployed automatically."),
+                      make_subtitle ("Premium accounts install in one click "
+                                     "from the Store. Free accounts use "
+                                     "Nexus's browser nxm:// handoff: the "
+                                     "link opens Cyber Nexus, which downloads "
+                                     "the archive, installs it in the library "
+                                     "and imports it into Cyberpunk through "
+                                     "the safe deployment journal. Archives "
+                                     "are kept in the downloads folder."),
                       FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box), self->downloads_stack, TRUE, TRUE, 0);
   gtk_box_pack_start (GTK_BOX (box), self->lbl_download_dir, FALSE, FALSE, 0);
@@ -5238,6 +5893,15 @@ build_downloads (CnWindow *self)
 /* ------------------------------------------------------------------------- */
 /* Account                                                                   */
 /* ------------------------------------------------------------------------- */
+
+static gchar *
+entry_text (GtkWidget *entry)
+{
+  if (entry == NULL)
+    return g_strdup ("");
+
+  return g_strstrip (g_strdup (gtk_entry_get_text (GTK_ENTRY (entry))));
+}
 
 static void
 settings_to_entries (CnWindow *self, CnSettings *settings)
@@ -5252,6 +5916,22 @@ settings_to_entries (CnWindow *self, CnSettings *settings)
   gtk_entry_set_text (GTK_ENTRY (self->entry_github_repo),
                       settings->github_repo != NULL
                         ? settings->github_repo : CN_GITHUB_REPO);
+  gtk_entry_set_text (GTK_ENTRY (self->entry_mods_dir),
+                      settings->mods_dir != NULL ? settings->mods_dir : "");
+  gtk_entry_set_text (GTK_ENTRY (self->entry_downloads_dir),
+                      settings->downloads_dir != NULL
+                        ? settings->downloads_dir : "");
+  gtk_entry_set_text (GTK_ENTRY (self->entry_amethyst_dir),
+                      settings->amethyst_dir != NULL
+                        ? settings->amethyst_dir : "");
+  gtk_spin_button_set_value (
+    GTK_SPIN_BUTTON (self->spin_store_page_size),
+    (gdouble) settings->store_page_size);
+  gtk_toggle_button_set_active (
+    GTK_TOGGLE_BUTTON (self->check_hide_adult), settings->hide_adult);
+  gtk_toggle_button_set_active (
+    GTK_TOGGLE_BUTTON (self->check_auto_update),
+    settings->auto_update_check);
 }
 
 static CnSettings *
@@ -5259,16 +5939,32 @@ entries_to_settings (CnWindow *self)
 {
   CnSettings *settings = g_new0 (CnSettings, 1);
 
-  settings->client_id = g_strdup (
-    gtk_entry_get_text (GTK_ENTRY (self->entry_client_id)));
-  settings->api_key = g_strdup (
-    gtk_entry_get_text (GTK_ENTRY (self->entry_api_key)));
-  settings->pack_source_url = g_strdup (
-    gtk_entry_get_text (GTK_ENTRY (self->entry_pack_url)));
+  settings->client_id = entry_text (self->entry_client_id);
+  settings->api_key = entry_text (self->entry_api_key);
+  settings->pack_source_url = entry_text (self->entry_pack_url);
 
-  const gchar *repo = gtk_entry_get_text (GTK_ENTRY (self->entry_github_repo));
-  settings->github_repo = g_strdup (
-    repo != NULL && *repo != '\0' ? repo : CN_GITHUB_REPO);
+  gchar *repo = entry_text (self->entry_github_repo);
+  settings->github_repo = *repo != '\0' ? g_strdup (repo)
+                                        : g_strdup (CN_GITHUB_REPO);
+  g_free (repo);
+
+  if (settings->pack_source_url == NULL || *settings->pack_source_url == '\0')
+    {
+      g_free (settings->pack_source_url);
+      settings->pack_source_url = g_strdup_printf (
+        "https://github.com/%s/releases/latest/download/pack.json",
+        settings->github_repo);
+    }
+
+  settings->mods_dir = entry_text (self->entry_mods_dir);
+  settings->downloads_dir = entry_text (self->entry_downloads_dir);
+  settings->amethyst_dir = entry_text (self->entry_amethyst_dir);
+  settings->store_page_size = (guint) gtk_spin_button_get_value_as_int (
+    GTK_SPIN_BUTTON (self->spin_store_page_size));
+  settings->hide_adult = gtk_toggle_button_get_active (
+    GTK_TOGGLE_BUTTON (self->check_hide_adult));
+  settings->auto_update_check = gtk_toggle_button_get_active (
+    GTK_TOGGLE_BUTTON (self->check_auto_update));
 
   return settings;
 }
@@ -5386,8 +6082,76 @@ cn_window_refresh_account (GtkWidget *window)
 }
 
 static void
+apply_settings_to_window (CnWindow *self)
+{
+  CnSettings *settings = cn_settings_load ();
+
+  if (settings == NULL)
+    return;
+
+  guint page_size = settings->store_page_size;
+  if (page_size < CN_SETTINGS_MIN_STORE_PAGE_SIZE ||
+      page_size > CN_SETTINGS_MAX_STORE_PAGE_SIZE)
+    page_size = CN_SETTINGS_DEFAULT_STORE_PAGE_SIZE;
+
+  gboolean store_changed = page_size != self->store_page_size ||
+                           settings->hide_adult != self->store_hide_adult;
+  gboolean auto_update = settings->auto_update_check;
+
+  self->store_page_size = page_size;
+  self->store_hide_adult = settings->hide_adult;
+  self->updating_store_filters = TRUE;
+
+  if (self->store_hide_adult_check != NULL)
+    gtk_toggle_button_set_active (
+      GTK_TOGGLE_BUTTON (self->store_hide_adult_check), self->store_hide_adult);
+
+  if (self->check_hide_adult != NULL)
+    gtk_toggle_button_set_active (
+      GTK_TOGGLE_BUTTON (self->check_hide_adult), self->store_hide_adult);
+
+  self->updating_store_filters = FALSE;
+
+  if (!auto_update && self->app_check_timeout != 0)
+    {
+      g_source_remove (self->app_check_timeout);
+      self->app_check_timeout = 0;
+    }
+  else if (auto_update && !self->app_auto_checked &&
+           !self->app_check_running && self->app_check_timeout == 0 &&
+           g_getenv ("CYBER_NEXUS_NO_UPDATE_CHECK") == NULL)
+    {
+      self->app_check_timeout = g_timeout_add_seconds (2, auto_app_check, self);
+    }
+
+  g_info ("Settings applied: mods_dir=%s downloads_dir=%s amethyst_dir=%s "
+          "page_size=%u hide_adult=%s auto_update=%s",
+          settings->mods_dir != NULL && *settings->mods_dir != '\0'
+            ? settings->mods_dir : "(default)",
+          settings->downloads_dir != NULL && *settings->downloads_dir != '\0'
+            ? settings->downloads_dir : "(default)",
+          settings->amethyst_dir != NULL && *settings->amethyst_dir != '\0'
+            ? settings->amethyst_dir : "(auto)",
+          page_size, settings->hide_adult ? "true" : "false",
+          auto_update ? "true" : "false");
+
+  cn_settings_free (settings);
+
+  refresh_data (self);
+
+  if (store_changed && self->store_loaded && !self->store_loading &&
+      self->store_search != NULL)
+    start_store_search (self,
+                        gtk_entry_get_text (GTK_ENTRY (self->store_search)),
+                        gtk_combo_box_get_active_id (
+                          GTK_COMBO_BOX (self->store_sort)),
+                        0, TRUE);
+}
+
+static void
 on_save_settings_clicked (GtkButton *button, CnWindow *self)
 {
+  g_info ("UI action: save settings");
   (void) button;
 
   CnSettings *settings = entries_to_settings (self);
@@ -5396,9 +6160,10 @@ on_save_settings_clicked (GtkButton *button, CnWindow *self)
   if (cn_settings_save (settings, &error))
     {
       show_message (self, GTK_MESSAGE_INFO, "Settings saved",
-                    "Account and pack settings were written to "
-                    "~/.config/cyber-nexus/settings.ini.");
+                    "Settings were written to "
+                    "~/.config/cyber-nexus/settings.ini and applied.");
       cn_window_refresh_account (GTK_WIDGET (self));
+      apply_settings_to_window (self);
     }
   else
     show_message (self, GTK_MESSAGE_ERROR, "Cannot save settings",
@@ -5412,6 +6177,7 @@ static void
 on_signin_clicked (GtkButton *button, CnWindow *self)
 {
   (void) button;
+  g_info ("UI action: sign in with Nexus");
 
   const gchar *client_id = gtk_entry_get_text (
     GTK_ENTRY (self->entry_client_id));
@@ -5465,6 +6231,7 @@ static void
 on_signout_clicked (GtkButton *button, CnWindow *self)
 {
   (void) button;
+  g_info ("UI action: sign out of Nexus");
 
   cn_nexus_token_clear ();
   cn_window_refresh_account (GTK_WIDGET (self));
@@ -5546,13 +6313,94 @@ build_settings (CnWindow *self)
 
   gtk_box_pack_start (GTK_BOX (account_card), account_grid, FALSE, FALSE, 0);
 
-  GtkWidget *save = gtk_button_new_with_label ("Save settings");
-  gtk_widget_set_halign (save, GTK_ALIGN_START);
-  g_signal_connect (save, "clicked", G_CALLBACK (on_save_settings_clicked),
-                    self);
-  gtk_box_pack_start (GTK_BOX (account_card), save, FALSE, FALSE, 0);
+  /* --- libraries and downloads ----------------------------------------- */
+  GtkWidget *library_card = make_card ();
+  GtkWidget *library_grid = gtk_grid_new ();
+  gtk_grid_set_row_spacing (GTK_GRID (library_grid), 8);
+  gtk_grid_set_column_spacing (GTK_GRID (library_grid), 16);
 
-  /* --- paths ------------------------------------------------------------ */
+  gtk_box_pack_start (GTK_BOX (library_card),
+                      make_section_label ("LIBRARIES & DOWNLOADS"), FALSE,
+                      FALSE, 0);
+
+  const struct
+  {
+    const gchar *label;
+    const gchar *placeholder;
+    GtkWidget **entry;
+  } path_fields[] = {
+    { "Mod library folder", "Leave blank for the Steam/XGD default",
+      &self->entry_mods_dir },
+    { "Downloads folder", "Leave blank for ~/.local/share/cyber-nexus/downloads",
+      &self->entry_downloads_dir },
+    { "Amethyst folder", "Leave blank to auto-detect Amethyst",
+      &self->entry_amethyst_dir },
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (path_fields); i++)
+    {
+      GtkWidget *label = gtk_label_new (path_fields[i].label);
+      gtk_widget_set_halign (label, GTK_ALIGN_START);
+      gtk_style_context_add_class (gtk_widget_get_style_context (label),
+                                   "dim-label");
+
+      GtkWidget *entry = gtk_entry_new ();
+      gtk_entry_set_placeholder_text (GTK_ENTRY (entry),
+                                      path_fields[i].placeholder);
+      gtk_widget_set_hexpand (entry, TRUE);
+      gtk_widget_set_size_request (entry, 360, -1);
+      *path_fields[i].entry = entry;
+
+      gtk_grid_attach (GTK_GRID (library_grid), label, 0, i, 1, 1);
+      gtk_grid_attach (GTK_GRID (library_grid), entry, 1, i, 1, 1);
+    }
+
+  GtkWidget *library_hint = make_dim_label (
+    "Supports ~ for your home folder. The Amethyst override may point to its "
+    "per-game staging folder, staging root, or config directory. "
+    "CYBER_NEXUS_MODS_DIR still takes precedence over the library override.");
+  gtk_label_set_line_wrap (GTK_LABEL (library_hint), TRUE);
+  gtk_box_pack_start (GTK_BOX (library_card), library_grid, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (library_card), library_hint, FALSE, FALSE, 0);
+
+  /* --- store and behaviour --------------------------------------------- */
+  GtkWidget *behaviour_card = make_card ();
+  GtkWidget *behaviour_grid = gtk_grid_new ();
+  gtk_grid_set_row_spacing (GTK_GRID (behaviour_grid), 10);
+  gtk_grid_set_column_spacing (GTK_GRID (behaviour_grid), 16);
+
+  gtk_box_pack_start (GTK_BOX (behaviour_card),
+                      make_section_label ("STORE & BEHAVIOUR"), FALSE, FALSE,
+                      0);
+
+  GtkWidget *page_label = gtk_label_new ("Mods per store page");
+  gtk_widget_set_halign (page_label, GTK_ALIGN_START);
+  gtk_style_context_add_class (gtk_widget_get_style_context (page_label),
+                               "dim-label");
+  self->spin_store_page_size = gtk_spin_button_new_with_range (
+    CN_SETTINGS_MIN_STORE_PAGE_SIZE, CN_SETTINGS_MAX_STORE_PAGE_SIZE, 1);
+  gtk_spin_button_set_value (GTK_SPIN_BUTTON (self->spin_store_page_size),
+                             CN_SETTINGS_DEFAULT_STORE_PAGE_SIZE);
+  gtk_widget_set_tooltip_text (
+    self->spin_store_page_size,
+    "Number of store cards loaded per page (6–60). The previous page is "
+    "unloaded before the next one is fetched.");
+  gtk_grid_attach (GTK_GRID (behaviour_grid), page_label, 0, 0, 1, 1);
+  gtk_grid_attach (GTK_GRID (behaviour_grid), self->spin_store_page_size, 1,
+                   0, 1, 1);
+
+  self->check_hide_adult = gtk_check_button_new_with_label (
+    "Hide 18+ content in the Nexus store");
+  self->check_auto_update = gtk_check_button_new_with_label (
+    "Check GitHub releases automatically on launch");
+  gtk_grid_attach (GTK_GRID (behaviour_grid), self->check_hide_adult, 0, 1,
+                   2, 1);
+  gtk_grid_attach (GTK_GRID (behaviour_grid), self->check_auto_update, 0, 2,
+                   2, 1);
+  gtk_box_pack_start (GTK_BOX (behaviour_card), behaviour_grid, FALSE, FALSE,
+                      0);
+
+  /* --- paths info ------------------------------------------------------- */
   GtkWidget *path_card = make_card ();
 
   GtkWidget *grid = gtk_grid_new ();
@@ -5570,11 +6418,12 @@ build_settings (CnWindow *self)
   grid_add_pair (GTK_GRID (grid), 1, "Data directory", data_dir);
   grid_add_pair (GTK_GRID (grid), 2, "Selection file", selection_path);
   grid_add_pair (GTK_GRID (grid), 3, "Local overlay", overlay_path);
-  grid_add_pair (GTK_GRID (grid), 4, "Theme", "Graphite (built in)");
-  grid_add_pair (GTK_GRID (grid), 5, "Mods override",
-                 "CYBER_NEXUS_MODS_DIR environment variable");
-  grid_add_pair (GTK_GRID (grid), 6, "Personal prefixes",
-                 "CYBER_NEXUS_LOCAL_PREFIXES (default: Sky0_)");
+  grid_add_pair (GTK_GRID (grid), 4, "Log file",
+                 cn_log_path () != NULL ? cn_log_path () : "(not initialised)");
+  grid_add_pair (GTK_GRID (grid), 5, "Theme", "Graphite (built in)");
+  grid_add_pair (GTK_GRID (grid), 6, "Env overrides",
+                 "CYBER_NEXUS_MODS_DIR, CYBER_NEXUS_LOCAL_PREFIXES, "
+                 "CYBER_NEXUS_LOG_FILE");
 
   g_free (config_dir);
   g_free (data_dir);
@@ -5585,6 +6434,17 @@ build_settings (CnWindow *self)
                       FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (path_card), grid, FALSE, FALSE, 0);
 
+  GtkWidget *save_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  GtkWidget *save = gtk_button_new_with_label ("Save settings");
+  gtk_style_context_add_class (gtk_widget_get_style_context (save),
+                               "suggested-action");
+  g_signal_connect (save, "clicked", G_CALLBACK (on_save_settings_clicked),
+                    self);
+  GtkWidget *open_log = gtk_button_new_with_label ("Open log file");
+  g_signal_connect (open_log, "clicked", G_CALLBACK (on_open_log_clicked), self);
+  gtk_box_pack_start (GTK_BOX (save_row), save, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (save_row), open_log, FALSE, FALSE, 0);
+
   CnSettings *settings = cn_settings_load ();
   settings_to_entries (self, settings);
   cn_settings_free (settings);
@@ -5592,13 +6452,17 @@ build_settings (CnWindow *self)
   gtk_box_pack_start (GTK_BOX (box), make_title ("Settings"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box),
                       make_subtitle ("Nexus account, curated pack source, "
-                                     "GitHub update channel, and paths. Tokens "
-                                     "are stored in the system keyring when "
-                                     "available, with a permission-restricted "
-                                     "file fallback."),
+                                     "GitHub update channel, library paths, "
+                                     "store filters and application behaviour. "
+                                     "Tokens are stored in the system keyring "
+                                     "when available, with a "
+                                     "permission-restricted file fallback."),
                       FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box), account_card, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box), library_card, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box), behaviour_card, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box), path_card, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box), save_row, FALSE, FALSE, 0);
 
   return box;
 }
@@ -5652,6 +6516,7 @@ ensure_selection (CnWindow *self)
 static void
 refresh_data (CnWindow *self)
 {
+  g_info ("UI action: refresh/rescan");
   if (self->game != NULL)
     {
       cn_steam_game_free (self->game);
@@ -5785,10 +6650,42 @@ refresh_data (CnWindow *self)
   populate_profiles (self);
   update_playstyle_labels (self);
 
+  CnSettings *mod_settings = cn_settings_load ();
+  const gchar *mods_env = g_getenv ("CYBER_NEXUS_MODS_DIR");
+  gchar *mods_override = mod_settings != NULL
+                           ? expand_user_path (mod_settings->mods_dir) : NULL;
+  gchar *amethyst_override = mod_settings != NULL
+                               ? expand_user_path (mod_settings->amethyst_dir)
+                               : NULL;
+
   g_free (self->mods_dir);
-  self->mods_dir = cn_mods_default_dir (
-    self->game != NULL ? self->game->library_path : NULL,
-    self->game != NULL ? self->game->game_path : NULL);
+
+  if (mods_env != NULL && *mods_env != '\0')
+    {
+      self->mods_dir = g_strdup (mods_env);
+      g_info ("Mods directory from CYBER_NEXUS_MODS_DIR: %s", mods_env);
+    }
+  else if (mods_override != NULL)
+    {
+      g_mkdir_with_parents (mods_override, 0755);
+      self->mods_dir = g_strdup (mods_override);
+      g_info ("Mods directory override from settings: %s", mods_override);
+    }
+  else
+    {
+      self->mods_dir = cn_mods_default_dir (
+        self->game != NULL ? self->game->library_path : NULL,
+        self->game != NULL ? self->game->game_path : NULL);
+    }
+
+  if (amethyst_override != NULL)
+    g_info ("Amethyst directory override from settings: %s",
+            amethyst_override);
+  else
+    g_info ("Amethyst directory: auto-detect");
+
+  g_free (mods_override);
+  cn_settings_free (mod_settings);
 
   if (self->mods != NULL)
     {
@@ -5800,10 +6697,12 @@ refresh_data (CnWindow *self)
   if (prefixes == NULL)
     prefixes = "Sky0_";
 
-  if (self->mods_dir != NULL)
-    self->mods = cn_mods_scan (self->mods_dir, prefixes);
-  else
-    self->mods = g_ptr_array_new ();
+  self->mods = cn_mods_scan_sources (self->mods_dir,
+                                      self->game != NULL ? self->game->library_path : NULL,
+                                      self->game != NULL ? self->game->game_path : NULL,
+                                      amethyst_override,
+                                      prefixes);
+  g_free (amethyst_override);
 
   gtk_label_set_text (GTK_LABEL (self->lbl_library),
                       self->game != NULL ? self->game->library_path
@@ -5853,7 +6752,9 @@ refresh_data (CnWindow *self)
       gchar *size = format_size ((guint64) mod->size);
       const gchar *source = mod->personal
                               ? "Personal"
-                              : (mod->mod_id > 0 ? "Nexus" : "Local");
+                              : (mod->source != NULL && *mod->source != '\0'
+                                   ? mod->source
+                                   : (mod->mod_id > 0 ? "Nexus" : "Local"));
 
       gtk_list_store_append (self->files_store, &iter);
       gtk_list_store_set (self->files_store, &iter,
@@ -5982,7 +6883,10 @@ on_nav_activated (GtkListBox *list, GtkListBoxRow *row, CnWindow *self)
   const gchar *page = g_object_get_data (G_OBJECT (row), "page-name");
 
   if (page != NULL)
-    gtk_stack_set_visible_child_name (GTK_STACK (self->stack), page);
+    {
+      g_info ("UI action: navigate to %s", page);
+      gtk_stack_set_visible_child_name (GTK_STACK (self->stack), page);
+    }
 }
 
 static void
@@ -5993,6 +6897,9 @@ on_stack_visible_child_changed (GObject *object, GParamSpec *pspec,
   (void) pspec;
 
   const gchar *page = gtk_stack_get_visible_child_name (GTK_STACK (self->stack));
+
+  if (page != NULL)
+    g_info ("UI page: %s", page);
 
   if (page == NULL || self->sidebar_list == NULL)
     return;
@@ -6025,9 +6932,25 @@ build_sidebar (CnWindow *self)
   gtk_widget_set_size_request (box, 244, -1);
 
   GtkWidget *brand_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
-  GtkWidget *logo = gtk_image_new_from_icon_name ("applications-games-symbolic",
-                                                  GTK_ICON_SIZE_DND);
-  gtk_style_context_add_class (gtk_widget_get_style_context (logo), "cn-logo");
+  gchar *logo_path = cn_theme_icon_path ();
+  GtkWidget *logo = NULL;
+
+  if (logo_path != NULL)
+    {
+      logo = gtk_image_new_from_file (logo_path);
+      gtk_image_set_pixel_size (GTK_IMAGE (logo), 40);
+      gtk_style_context_add_class (gtk_widget_get_style_context (logo),
+                                   "cn-brand-logo");
+    }
+  else
+    {
+      logo = gtk_image_new_from_icon_name ("applications-games-symbolic",
+                                           GTK_ICON_SIZE_DND);
+      gtk_style_context_add_class (gtk_widget_get_style_context (logo),
+                                   "cn-logo");
+    }
+
+  g_free (logo_path);
 
   GtkWidget *brand_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 1);
   GtkWidget *brand = gtk_label_new ("Cyber Nexus");
@@ -6108,6 +7031,19 @@ cn_window_init (CnWindow *self)
 {
   gtk_window_set_default_size (GTK_WINDOW (self), 1200, 780);
   gtk_window_set_title (GTK_WINDOW (self), "Cyber Nexus");
+  gchar *window_icon = cn_theme_icon_path ();
+  GError *icon_error = NULL;
+
+  if (window_icon == NULL ||
+      !gtk_window_set_icon_from_file (GTK_WINDOW (self), window_icon,
+                                      &icon_error))
+    {
+      g_clear_error (&icon_error);
+      gtk_window_set_icon_name (GTK_WINDOW (self),
+                                "io.github._0pl1v10n.CyberNexus");
+    }
+
+  g_free (window_icon);
 
   GtkWidget *header = gtk_header_bar_new ();
   gtk_header_bar_set_show_close_button (GTK_HEADER_BAR (header), TRUE);
@@ -6133,8 +7069,36 @@ cn_window_init (CnWindow *self)
   g_signal_connect_swapped (refresh, "clicked", G_CALLBACK (refresh_data), self);
   gtk_header_bar_pack_end (GTK_HEADER_BAR (header), refresh);
 
+  GtkWidget *settings_button = gtk_button_new_from_icon_name (
+    "emblem-system-symbolic", GTK_ICON_SIZE_BUTTON);
+  gtk_widget_set_tooltip_text (settings_button, "Settings");
+  g_signal_connect_swapped (settings_button, "clicked",
+                            G_CALLBACK (open_settings_page), self);
+  gtk_header_bar_pack_end (GTK_HEADER_BAR (header), settings_button);
+
   GtkWidget *play = make_play_button (self, "cn-play-header", FALSE);
   gtk_header_bar_pack_end (GTK_HEADER_BAR (header), play);
+
+  /* Load persisted store preferences before the store widgets are built. */
+  CnSettings *initial_settings = cn_settings_load ();
+
+  if (initial_settings != NULL)
+    {
+      guint page_size = initial_settings->store_page_size;
+
+      if (page_size < CN_SETTINGS_MIN_STORE_PAGE_SIZE ||
+          page_size > CN_SETTINGS_MAX_STORE_PAGE_SIZE)
+        page_size = CN_SETTINGS_DEFAULT_STORE_PAGE_SIZE;
+
+      self->store_page_size = page_size;
+      self->store_hide_adult = initial_settings->hide_adult;
+      cn_settings_free (initial_settings);
+    }
+  else
+    {
+      self->store_page_size = CN_SETTINGS_DEFAULT_STORE_PAGE_SIZE;
+      self->store_hide_adult = TRUE;
+    }
 
   self->stack = gtk_stack_new ();
   gtk_stack_set_transition_type (GTK_STACK (self->stack),
