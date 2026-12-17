@@ -50,6 +50,254 @@ test_version_compare (void)
   g_assert_cmpint (cn_updates_version_compare (NULL, "1.0"), <, 0);
 }
 
+static CnGithubAsset *
+add_release_asset (CnAppRelease *release, const gchar *name,
+                   const gchar *url, guint64 size)
+{
+  CnGithubAsset *asset = g_new0 (CnGithubAsset, 1);
+  asset->name = g_strdup (name);
+  asset->url = g_strdup (url);
+  asset->size = size;
+  g_ptr_array_add (release->assets, asset);
+  return asset;
+}
+
+static void
+test_update_system_selection (void)
+{
+  g_assert_cmpint (cn_updates_asset_kind_for_system ("ubuntu", "debian",
+                                                     "x86_64"),
+                   ==, CN_UPDATE_ASSET_DEB);
+  g_assert_cmpint (cn_updates_asset_kind_for_system ("linuxmint", "ubuntu",
+                                                     "x86_64"),
+                   ==, CN_UPDATE_ASSET_DEB);
+  g_assert_cmpint (cn_updates_asset_kind_for_system ("fedora", NULL,
+                                                     "x86_64"),
+                   ==, CN_UPDATE_ASSET_RPM);
+  g_assert_cmpint (cn_updates_asset_kind_for_system ("nobara", "fedora",
+                                                     "x86_64"),
+                   ==, CN_UPDATE_ASSET_RPM);
+  g_assert_cmpint (cn_updates_asset_kind_for_system ("cachyos", "arch",
+                                                     "x86_64"),
+                   ==, CN_UPDATE_ASSET_ARCH);
+  g_assert_cmpint (cn_updates_asset_kind_for_system ("manjaro", "arch",
+                                                     "x86_64"),
+                   ==, CN_UPDATE_ASSET_ARCH);
+  g_assert_cmpint (cn_updates_asset_kind_for_system ("opensuse-tumbleweed",
+                                                     "suse", "x86_64"),
+                   ==, CN_UPDATE_ASSET_RPM);
+  g_assert_cmpint (cn_updates_asset_kind_for_system ("gentoo", NULL,
+                                                     "x86_64"),
+                   ==, CN_UPDATE_ASSET_TARBALL);
+  g_assert_cmpint (cn_updates_asset_kind_for_system (NULL, NULL, NULL),
+                   ==, CN_UPDATE_ASSET_TARBALL);
+  g_assert_cmpstr (cn_updates_asset_kind_name (CN_UPDATE_ASSET_DEB), ==,
+                   "deb");
+  g_assert_cmpstr (cn_updates_asset_kind_name (CN_UPDATE_ASSET_ARCH), ==,
+                   "arch");
+
+  gchar *os_id = NULL;
+  gchar *os_like = NULL;
+  gchar *arch = NULL;
+  cn_updates_detect_system (&os_id, &os_like, &arch);
+  g_assert_nonnull (arch);
+  g_assert_cmpstr (arch, !=, "");
+  g_free (os_id);
+  g_free (os_like);
+  g_free (arch);
+}
+
+static void
+test_update_asset_selection (void)
+{
+  CnAppRelease *release = g_new0 (CnAppRelease, 1);
+  release->tag = g_strdup ("v0.2.0");
+  release->version = g_strdup ("0.2.0");
+  release->assets = g_ptr_array_new_with_free_func (
+    (GDestroyNotify) NULL);
+  /* Use the library's real free function by attaching assets manually and
+   * clearing them through cn_app_release_free at the end. */
+
+  add_release_asset (release, "ncpd_0.2.0_amd64.deb",
+                     "https://example.test/deb", 100);
+  add_release_asset (release, "ncpd-0.2.0-1.fc45.x86_64.rpm",
+                     "https://example.test/rpm", 200);
+  add_release_asset (release, "ncpd-0.2.0-arch-x86_64.zip",
+                     "https://example.test/arch", 300);
+  add_release_asset (release, "ncpd-0.2.0-linux-x86_64.tar.gz",
+                     "https://example.test/tar", 400);
+  add_release_asset (release, "SHA256SUMS", "https://example.test/sums", 50);
+  add_release_asset (release, "ncpd_0.1.0_amd64.deb",
+                     "https://example.test/old-deb", 90);
+
+  g_assert_true (cn_updates_find_asset (release, "SHA256SUMS") != NULL);
+  g_assert_null (cn_updates_find_asset (release, "missing.bin"));
+
+  CnUpdateAssetKind kind = CN_UPDATE_ASSET_NONE;
+  GError *error = NULL;
+  CnGithubAsset *selected = cn_updates_select_asset (
+    release, "debian", "debian", "x86_64", &kind, &error);
+  g_assert_no_error (error);
+  g_assert_cmpint (kind, ==, CN_UPDATE_ASSET_DEB);
+  g_assert_cmpstr (selected->name, ==, "ncpd_0.2.0_amd64.deb");
+
+  selected = cn_updates_select_asset (release, "fedora", NULL, "x86_64",
+                                      &kind, &error);
+  g_assert_no_error (error);
+  g_assert_cmpint (kind, ==, CN_UPDATE_ASSET_RPM);
+  g_assert_cmpstr (selected->name, ==, "ncpd-0.2.0-1.fc45.x86_64.rpm");
+
+  selected = cn_updates_select_asset (release, "arch", "arch", "x86_64",
+                                      &kind, &error);
+  g_assert_no_error (error);
+  g_assert_cmpint (kind, ==, CN_UPDATE_ASSET_ARCH);
+  g_assert_cmpstr (selected->name, ==, "ncpd-0.2.0-arch-x86_64.zip");
+
+  selected = cn_updates_select_asset (release, "gentoo", NULL, "amd64",
+                                      &kind, &error);
+  g_assert_no_error (error);
+  g_assert_cmpint (kind, ==, CN_UPDATE_ASSET_TARBALL);
+  g_assert_cmpstr (selected->name, ==, "ncpd-0.2.0-linux-x86_64.tar.gz");
+
+  /* Nix packages are immutable; direct users to the flake instead of
+   * extracting a tarball into /usr. */
+  selected = cn_updates_select_asset (release, "nixos", NULL, "x86_64",
+                                      &kind, &error);
+  g_assert_null (selected);
+  g_assert_cmpint (kind, ==, CN_UPDATE_ASSET_NONE);
+  g_assert_nonnull (error);
+  g_assert_true (g_error_matches (error, G_IO_ERROR,
+                                  G_IO_ERROR_NOT_SUPPORTED));
+  g_clear_error (&error);
+
+  /* No arm64 assets in this release. */
+  selected = cn_updates_select_asset (release, "ubuntu", "debian", "arm64",
+                                      &kind, &error);
+  g_assert_null (selected);
+  g_assert_nonnull (error);
+  g_assert_true (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND));
+  g_clear_error (&error);
+
+  /* Another release without assets fails cleanly. */
+  CnAppRelease *empty = g_new0 (CnAppRelease, 1);
+  empty->version = g_strdup ("0.2.0");
+  empty->assets = g_ptr_array_new ();
+  selected = cn_updates_select_asset (empty, "ubuntu", "debian", "x86_64",
+                                      &kind, &error);
+  g_assert_null (selected);
+  g_assert_cmpint (kind, ==, CN_UPDATE_ASSET_NONE);
+  g_assert_nonnull (error);
+  g_clear_error (&error);
+  cn_app_release_free (empty);
+
+  /* A tag/version mismatch means none of the 0.2.0 filenames match. */
+  CnAppRelease *other = g_new0 (CnAppRelease, 1);
+  other->version = g_strdup ("0.3.0");
+  other->assets = g_ptr_array_new ();
+  add_release_asset (other, "ncpd_0.2.0_amd64.deb", "https://example.test/x",
+                     1);
+  selected = cn_updates_select_asset (other, "ubuntu", "debian", "x86_64",
+                                      &kind, &error);
+  g_assert_null (selected);
+  g_assert_nonnull (error);
+  g_clear_error (&error);
+  cn_app_release_free (other);
+
+  g_ptr_array_set_free_func (release->assets, NULL);
+  g_ptr_array_set_size (release->assets, 0);
+  cn_app_release_free (release);
+}
+
+static void
+test_update_sums_and_verify (void)
+{
+  const gchar *hash_a =
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const gchar *hash_b =
+    "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789";
+  gchar *sums = g_strdup_printf (
+    "# generated checksums\n%s  ncpd_0.2.0_amd64.deb\n%s *ncpd-0.2.0-1.fc45.x86_64.rpm\n%s  short-hash.deb\n",
+    hash_a, hash_b, "abc123");
+
+  GError *error = NULL;
+  gchar *found = cn_updates_lookup_sha256 (sums, "ncpd_0.2.0_amd64.deb",
+                                           &error);
+  g_assert_no_error (error);
+  g_assert_cmpstr (found, ==, hash_a);
+  g_free (found);
+
+  found = cn_updates_lookup_sha256 (sums, "ncpd-0.2.0-1.fc45.x86_64.rpm",
+                                    &error);
+  g_assert_no_error (error);
+  g_assert_cmpstr (found, ==, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
+  g_free (found);
+
+  found = cn_updates_lookup_sha256 (sums, "not-listed.deb", &error);
+  g_assert_null (found);
+  g_assert_nonnull (error);
+  g_assert_true (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND));
+  g_clear_error (&error);
+
+  found = cn_updates_lookup_sha256 (sums, "short-hash.deb", &error);
+  g_assert_null (found);
+  g_assert_nonnull (error);
+  g_assert_true (g_error_matches (error, G_IO_ERROR,
+                                  G_IO_ERROR_INVALID_DATA));
+  g_clear_error (&error);
+  g_free (sums);
+
+  gchar *tmp = g_dir_make_tmp ("cn-update-verify-XXXXXX", NULL);
+  g_assert_nonnull (tmp);
+  gchar *file = g_build_filename (tmp, "asset.bin", NULL);
+  const gchar *content = "verified update payload\n";
+  g_assert_true (write_text (file, content));
+  gchar *hash = cn_sha256_file (file);
+  g_assert_nonnull (hash);
+
+  g_assert_true (cn_updates_verify_file (file, hash, strlen (content), &error));
+  g_assert_no_error (error);
+
+  gchar *upper = g_ascii_strup (hash, -1);
+  g_assert_true (cn_updates_verify_file (file, upper, 0, &error));
+  g_assert_no_error (error);
+  g_free (upper);
+
+  gchar *wrong = g_strdup (hash);
+  wrong[0] = wrong[0] == '0' ? '1' : '0';
+  g_assert_false (cn_updates_verify_file (file, wrong, strlen (content),
+                                          &error));
+  g_assert_nonnull (error);
+  g_assert_true (g_error_matches (error, G_IO_ERROR,
+                                  G_IO_ERROR_INVALID_DATA));
+  g_clear_error (&error);
+  g_free (wrong);
+
+  g_assert_false (cn_updates_verify_file (file, hash, strlen (content) + 1,
+                                          &error));
+  g_assert_nonnull (error);
+  g_assert_true (g_error_matches (error, G_IO_ERROR,
+                                  G_IO_ERROR_INVALID_DATA));
+  g_clear_error (&error);
+
+  g_assert_false (cn_updates_verify_file (file, "not-a-hash",
+                                          strlen (content), &error));
+  g_assert_nonnull (error);
+  g_assert_true (g_error_matches (error, G_IO_ERROR,
+                                  G_IO_ERROR_INVALID_ARGUMENT));
+  g_clear_error (&error);
+
+  gchar *missing = g_build_filename (tmp, "missing.bin", NULL);
+  g_assert_false (cn_updates_verify_file (missing, hash, 0, &error));
+  g_assert_nonnull (error);
+  g_clear_error (&error);
+
+  g_free (missing);
+  g_free (hash);
+  g_free (file);
+  cn_remove_tree (tmp);
+  g_free (tmp);
+}
+
 static void
 test_pack_load_validate (void)
 {
@@ -879,6 +1127,9 @@ main (int argc, char **argv)
   g_test_init (&argc, &argv, NULL);
 
   g_test_add_func ("/version/compare", test_version_compare);
+  g_test_add_func ("/update/system-selection", test_update_system_selection);
+  g_test_add_func ("/update/asset-selection", test_update_asset_selection);
+  g_test_add_func ("/update/sums-and-verify", test_update_sums_and_verify);
   g_test_add_func ("/pack/load-validate", test_pack_load_validate);
   g_test_add_func ("/deps/enhanced", test_deps_enhanced);
   g_test_add_func ("/provider/table", test_provider_table);

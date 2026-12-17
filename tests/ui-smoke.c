@@ -55,6 +55,109 @@ find_stack (GtkWidget *widget, GtkWidget **stack)
   return FALSE;
 }
 
+static GtkWidget *
+find_button_by_label (GtkWidget *widget, const gchar *label)
+{
+  if (GTK_IS_BUTTON (widget) &&
+      g_strcmp0 (gtk_button_get_label (GTK_BUTTON (widget)), label) == 0)
+    return widget;
+
+  if (GTK_IS_CONTAINER (widget))
+    {
+      GList *children = gtk_container_get_children (GTK_CONTAINER (widget));
+      GtkWidget *found = NULL;
+
+      for (GList *item = children; item != NULL && !found; item = item->next)
+        found = find_button_by_label (GTK_WIDGET (item->data), label);
+
+      g_list_free (children);
+      return found;
+    }
+
+  return NULL;
+}
+
+static guint
+count_mapped_widgets_of_type (GtkWidget *widget, GType type)
+{
+  guint count = 0;
+
+  if (G_TYPE_CHECK_INSTANCE_TYPE (widget, type) &&
+      gtk_widget_get_mapped (widget))
+    count++;
+
+  if (GTK_IS_CONTAINER (widget))
+    {
+      GList *children = gtk_container_get_children (GTK_CONTAINER (widget));
+
+      for (GList *item = children; item != NULL; item = item->next)
+        count += count_mapped_widgets_of_type (GTK_WIDGET (item->data),
+                                               type);
+
+      g_list_free (children);
+    }
+
+  return count;
+}
+
+static void
+check_smoke_expectations (GtkWidget *window)
+{
+  const gchar *page = g_getenv ("NCPD_SMOKE_PAGE");
+
+  if (page == NULL)
+    page = g_getenv ("CN_SMOKE_PAGE");
+
+  if (page == NULL || g_strcmp0 (page, "registry") == 0)
+    {
+      GtkWidget *load_order = find_button_by_label (
+        window, "[ MANAGE LOAD ORDER SEQUENCE ]");
+
+      if (load_order == NULL || !gtk_widget_get_mapped (load_order))
+        {
+          g_printerr ("UI smoke: FAIL (case-file load-order button missing "
+                      "or unmapped)\n");
+          exit (1);
+        }
+    }
+
+  if (g_strcmp0 (page, "updates") == 0)
+    {
+      GtkWidget *check = find_button_by_label (window, "Check app update");
+      GtkWidget *install = find_button_by_label (
+        window, "Download & install update");
+      GtkWidget *restart = find_button_by_label (window, "Restart NCPD");
+
+      if (check == NULL || !gtk_widget_get_mapped (check))
+        {
+          g_printerr ("UI smoke: FAIL (Check app update button missing or "
+                      "unmapped)\n");
+          exit (1);
+        }
+
+      if (install == NULL || gtk_widget_get_visible (install))
+        {
+          g_printerr ("UI smoke: FAIL (update install button should be "
+                      "hidden before an update is found)\n");
+          exit (1);
+        }
+
+      if (restart == NULL || gtk_widget_get_visible (restart))
+        {
+          g_printerr ("UI smoke: FAIL (restart button should be hidden "
+                      "before an update is installed)\n");
+          exit (1);
+        }
+
+      if (count_mapped_widgets_of_type (window, GTK_TYPE_INFO_BAR) != 0)
+        {
+          g_printerr ("UI smoke: FAIL (app update info bar should stay "
+                      "hidden without an available update)\n");
+          exit (1);
+        }
+    }
+}
+
 static gboolean
 finish (gpointer user_data)
 {
@@ -63,6 +166,7 @@ finish (gpointer user_data)
   guint total = count_widgets (window, &mapped);
 
   g_print ("UI smoke: %u/%u widgets mapped\n", mapped, total);
+  check_smoke_expectations (window);
 
   const gchar *image = g_getenv ("NCPD_SMOKE_IMAGE");
 
@@ -108,13 +212,29 @@ select_page (gpointer user_data)
     page = g_getenv ("CN_SMOKE_PAGE");
   GtkWidget *stack = NULL;
 
-  if (page != NULL && find_stack (window, &stack))
+  if (page != NULL)
     {
+      if (!find_stack (window, &stack))
+        {
+          g_printerr ("UI smoke: FAIL (no page stack found)\n");
+          exit (1);
+        }
+
       /* Screenshots should show the settled page, not a mid-transition
        * frame. The stack transition is irrelevant to smoke coverage. */
       gtk_stack_set_transition_type (GTK_STACK (stack),
                                      GTK_STACK_TRANSITION_TYPE_NONE);
-      gtk_stack_set_visible_child_name (GTK_STACK (stack), page);
+
+      GtkWidget *child = gtk_stack_get_child_by_name (GTK_STACK (stack),
+                                                      page);
+
+      if (child == NULL)
+        {
+          g_printerr ("UI smoke: FAIL (unknown page '%s')\n", page);
+          exit (1);
+        }
+
+      gtk_stack_set_visible_child (GTK_STACK (stack), child);
       gtk_widget_queue_resize (window);
     }
 

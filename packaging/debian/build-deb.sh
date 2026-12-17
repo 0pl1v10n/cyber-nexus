@@ -2,7 +2,7 @@
 # Build a Debian binary package (.deb) without debhelper.
 #
 # Usage:
-#   VERSION=0.2.0 packaging/debian/build-deb.sh
+#   VERSION=0.2.1 packaging/debian/build-deb.sh
 #
 # The default version comes from meson.build. The build is staged under a
 # temporary root, given Debian metadata, and packed with dpkg-deb.
@@ -45,6 +45,7 @@ libarchive13 | libarchive13t64, \
 libsecret-1-0 | libsecret-1-0t64, \
 libsqlite3-0, \
 desktop-file-utils, \
+gtk-update-icon-cache, \
 hicolor-icon-theme"
 
 cat > "$PKGROOT/DEBIAN/control" <<EOF
@@ -56,6 +57,7 @@ Architecture: $ARCH
 Maintainer: 0pl1v10n <0pl1v10n@users.noreply.github.com>
 Installed-Size: $INSTALLED_SIZE
 Depends: $DEPENDS
+Recommends: pkexec | policykit-1, xdg-utils
 Homepage: https://github.com/0pl1v10n/ncpd
 Description: Curated Cyberpunk 2077 mod pack manager
  NCPD is a native GTK3 manager for a curated Cyberpunk 2077 mod

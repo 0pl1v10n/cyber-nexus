@@ -1,5 +1,5 @@
 project('ncpd', 'c',
-  version: '0.2.0',
+  version: '0.2.1',
   license: 'GPL-3.0-or-later',
   meson_version: '>=0.60.0',
   default_options: [
@@ -112,6 +112,21 @@ test('ui-smoke', ui_smoke,
     'NCPD_NO_UPDATE_CHECK=1',
     'STEAM_ROOT=' + join_paths(meson.current_build_dir(), 'test-steam'),
   ],
+  is_parallel: false,
+  timeout: 30,
+)
+
+test('ui-smoke-updates', ui_smoke,
+  env: [
+    'XDG_DATA_HOME=' + join_paths(meson.current_build_dir(), 'test-data-updates'),
+    'XDG_CONFIG_HOME=' + join_paths(meson.current_build_dir(), 'test-config-updates'),
+    'NCPD_MODS_DIR=' + join_paths(meson.current_build_dir(), 'test-mods-updates'),
+    'NCPD_PACK_FILE=' + join_paths(meson.project_source_root(), 'pack', 'pack.json'),
+    'NCPD_NO_UPDATE_CHECK=1',
+    'STEAM_ROOT=' + join_paths(meson.current_build_dir(), 'test-steam-updates'),
+    'NCPD_SMOKE_PAGE=updates',
+  ],
+  is_parallel: false,
   timeout: 30,
 )
 

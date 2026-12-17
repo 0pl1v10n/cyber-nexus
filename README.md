@@ -57,7 +57,10 @@ This is an early but working prototype. It currently:
 - Checks the installed build against Steam's public build, pinned mod versions
   on Nexus, the curated pack source, and GitHub releases for NCPD
   itself, with an automatic app-update check at startup and a reminder when a
-  newer release exists
+  newer release exists; on user confirmation NCPD downloads the matching
+  release asset, verifies it against the release `SHA256SUMS`, installs it
+  through `pkexec` with progress and error/cancel feedback, and offers to
+  restart
 - Shows the tactical NCPD UI: a top status bar with the NCPD badge, live
   precinct/target/deployment/violation chips and a Deploy & Launch button, a
   case-file sidebar, and a Package Registry built from the live pack, game,
@@ -82,6 +85,7 @@ meson test -C build
 
 `unit-tests` covers the pack loader/validator, dependency resolution,
 provider table, overlay hashing, selection persistence, version compare,
+self-update asset selection, SHA256SUMS parsing and checksum verification,
 pack-mod to folder matching, settings round-trips, deployment import/remove,
 store search filter JSON and files.json parsing, and source scanning. `ui-smoke` builds the real window, asserts that
 its widget tree is mapped (catching the GTK3 “presented but empty” class of
@@ -178,9 +182,15 @@ For NixOS, add the flake as an input and enable the module:
 ### Generic tarball
 
 ```sh
-sudo tar -C / -xzf ncpd-*-linux-x86_64.tar.gz
-sudo update-desktop-database /usr/share/applications
+sudo tar --no-same-owner -C / -xzf ncpd-*-linux-x86_64.tar.gz
+sudo update-desktop-database -q /usr/share/applications
+sudo gtk-update-icon-cache -f -t /usr/share/icons/hicolor
 ```
+
+The tarball has no package metadata, so install the GTK3, GLib, JSON-GLib,
+libsoup3, libarchive, libsecret, sqlite, desktop-file-utils,
+gtk-update-icon-cache, and hicolor-icon-theme runtime packages for your
+distribution, plus polkit for in-app self-updates.
 
 ### From source
 
@@ -188,7 +198,8 @@ sudo update-desktop-database /usr/share/applications
 meson setup build --prefix=/usr
 meson compile -C build
 sudo meson install -C build
-sudo update-desktop-database /usr/share/applications
+sudo update-desktop-database -q /usr/share/applications
+sudo gtk-update-icon-cache -f -t /usr/share/icons/hicolor
 ```
 
 ## Updates
@@ -197,11 +208,17 @@ Settings stores a GitHub `owner/name` repository (default from the Meson
 `github_repo` option). The **Updates** page can then:
 
 - check the latest GitHub release and open its download page
+- download the matching `.deb`, `.rpm`, Arch zip, or generic tarball on user
+  confirmation, verify its SHA-256 digest against `SHA256SUMS`, install it via
+  `pkexec` (cancelling authentication leaves the system unchanged), refresh
+  desktop/icon caches for the generic tarball, and offer a restart. NixOS/Nix
+  installs are managed by the flake, so the app directs those users to update
+  the flake input instead of extracting a tarball over the Nix store
 - fetch `pack.json` from
   `https://github.com/<repo>/releases/latest/download/pack.json`
 - check pinned Nexus mod versions
 
-Tagging a release (`git tag v0.2.0 && git push --tags`) runs
+Tagging a release (`git tag v0.2.1 && git push --tags`) runs
 `.github/workflows/release.yml`, which builds and tests the app, then publishes
 a `.deb`, an `.rpm`, an Arch package plus `PKGBUILD`/`SRCINFO`, a Nix flake
 source archive, a generic install-tree tarball, a source archive, and

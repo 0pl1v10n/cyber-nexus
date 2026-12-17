@@ -23,6 +23,17 @@
     </p>
   </description>
   <releases>
+    <release version="0.2.1" date="2026-12-17">
+      <description>
+        <p>Self-update, registry polish, and packaging fixes.</p>
+        <ul>
+          <li>User-confirmed NCPD self-update downloads the matching release asset, verifies it against SHA256SUMS, installs it with pkexec, and offers a restart.</li>
+          <li>Progress and clear error/cancellation feedback for update downloads and installation.</li>
+          <li>Removed duplicate registry state labels, corrected registry update version comparison, and aligned case-file action labels with their behavior.</li>
+          <li>Fixed runtime dependencies and desktop/icon cache setup across Arch, Fedora, Debian, and Nix packaging.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-17">
       <description>
         <p>NCPD rename and tactical UI overhaul.</p>

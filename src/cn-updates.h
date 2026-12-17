@@ -68,3 +68,57 @@ gint cn_updates_version_compare (const gchar *a, const gchar *b);
 gboolean cn_updates_note_build (const gchar *build_id,
                                 gchar **previous,
                                 GError **error);
+
+/* Release asset installers understood by NCPD's self-update. */
+typedef enum
+{
+  CN_UPDATE_ASSET_NONE = 0,
+  CN_UPDATE_ASSET_DEB,
+  CN_UPDATE_ASSET_RPM,
+  CN_UPDATE_ASSET_ARCH,
+  CN_UPDATE_ASSET_TARBALL,
+} CnUpdateAssetKind;
+
+/* Detect the running distribution (ID/ID_LIKE from /etc/os-release) and CPU
+ * architecture for release asset selection. Any out pointer may be NULL. */
+void cn_updates_detect_system (gchar **os_id,
+                               gchar **os_like,
+                               gchar **arch);
+
+/* Map distribution identifiers and architecture to the preferred installer.
+ * Unrecognised distributions use the generic Linux tarball. */
+CnUpdateAssetKind cn_updates_asset_kind_for_system (const gchar *os_id,
+                                                    const gchar *os_like,
+                                                    const gchar *arch);
+
+/* Human-readable installer kind ("deb", "rpm", "arch", "tarball"). */
+const gchar *cn_updates_asset_kind_name (CnUpdateAssetKind kind);
+
+/* Find a release asset by exact name. Returns a borrowed pointer. */
+CnGithubAsset *cn_updates_find_asset (CnAppRelease *release,
+                                      const gchar *name);
+
+/* Pick the matching release asset for a system. Prefers the native package
+ * for the distribution, falling back to the generic Linux tarball. Returns a
+ * borrowed asset pointer and sets @kind_out; NULL and @error when no suitable
+ * asset exists. */
+CnGithubAsset *cn_updates_select_asset (CnAppRelease *release,
+                                        const gchar *os_id,
+                                        const gchar *os_like,
+                                        const gchar *arch,
+                                        CnUpdateAssetKind *kind_out,
+                                        GError **error);
+
+/* Look up the SHA-256 digest for @asset_name in a SHA256SUMS file. Returns
+ * the lowercase 64-character hex digest or NULL and @error. */
+gchar *cn_updates_lookup_sha256 (const gchar *sums_text,
+                                 const gchar *asset_name,
+                                 GError **error);
+
+/* Verify @path against an expected SHA-256 digest and optional expected size
+ * (0 skips the size check). Returns FALSE and sets @error on any mismatch or
+ * I/O error. */
+gboolean cn_updates_verify_file (const gchar *path,
+                                 const gchar *expected_sha256,
+                                 guint64 expected_size,
+                                 GError **error);

@@ -10,7 +10,7 @@
 
       ncpd = pkgs.stdenv.mkDerivation {
         pname = "ncpd";
-        version = "0.2.0";
+        version = "0.2.1";
         src = self;
 
         nativeBuildInputs = with pkgs; [
@@ -18,6 +18,7 @@
           ninja
           pkg-config
           wrapGAppsHook3
+          desktop-file-utils
         ];
 
         buildInputs = with pkgs; [

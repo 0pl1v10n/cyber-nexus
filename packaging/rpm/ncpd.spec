@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           ncpd
-Version:        0.2.0
+Version:        0.2.1
 Release:        1%{?dist}
 Summary:        Curated Cyberpunk 2077 mod pack manager
 License:        GPL-3.0-or-later
@@ -21,8 +21,18 @@ BuildRequires:  pkgconfig(libarchive)
 BuildRequires:  pkgconfig(libsecret-1)
 BuildRequires:  pkgconfig(sqlite3)
 
+Requires:       gtk3
+Requires:       glib2
+Requires:       json-glib
+Requires:       libsoup3
+Requires:       libarchive
+Requires:       libsecret
+Requires:       sqlite-libs
 Requires:       desktop-file-utils
+Requires:       gtk-update-icon-cache
 Requires:       hicolor-icon-theme
+Recommends:     polkit
+Recommends:     xdg-utils
 
 %description
 NCPD is a native GTK3 manager for a curated Cyberpunk 2077 mod pack.
@@ -49,7 +59,33 @@ Premium accounts can install directly.
 %{_datadir}/ncpd/
 %{_datadir}/icons/hicolor/*/apps/io.github._0pl1v10n.NCPD.*
 
+%post
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || :
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || :
+fi
+
+%postun
+if [ "$1" -eq 0 ]; then
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || :
+  fi
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || :
+  fi
+fi
+
 %changelog
+* Thu Dec 17 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.2.1-1
+- Add user-confirmed self-update: download the matching release asset,
+  verify it against SHA256SUMS, install with pkexec, and restart NCPD.
+- Remove redundant registry state labels, tighten case-file actions, and
+  compare registry versions semantically before marking updates.
+- Add explicit runtime dependencies and desktop/icon cache refresh scriptlets
+  to the RPM, Arch, Debian, and Nix packaging.
+
 * Thu Dec 17 2026 0pl1v10n <0pl1v10n@users.noreply.github.com> - 0.2.0-1
 - Rename the project, binary, app id, data directory, and repository to NCPD,
   migrating legacy Cyber Nexus settings, selection, pack, and mod libraries.

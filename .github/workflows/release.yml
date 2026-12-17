@@ -340,8 +340,9 @@ jobs:
           ### Generic tarball
 
           \`\`\`sh
-          sudo tar -C / -xzf ncpd-$VERSION-linux-x86_64.tar.gz
-          sudo update-desktop-database /usr/share/applications
+          sudo tar --no-same-owner -C / -xzf ncpd-$VERSION-linux-x86_64.tar.gz
+          sudo update-desktop-database -q /usr/share/applications
+          sudo gtk-update-icon-cache -f -t /usr/share/icons/hicolor
           \`\`\`
 
           ## Assets

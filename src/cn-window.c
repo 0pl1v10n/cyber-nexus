@@ -23,12 +23,15 @@
 #include "cn-updates.h"
 #include "cn-util.h"
 
+#include <errno.h>
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
 #include <cairo.h>
 #include <math.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #ifdef HAVE_LIBSOUP
 #include <libsoup/soup.h>
@@ -231,12 +234,21 @@ struct _CnWindow
   GtkWidget *btn_install_pack;
   GtkWidget *btn_check_mods;
   GtkWidget *btn_check_app;
+  GtkWidget *btn_install_app;
+  GtkWidget *btn_restart_app;
+  GtkWidget *btn_bar_install;
   GtkWidget *btn_open_release;
   GtkWidget *btn_open_log;
   GtkWidget *app_update_bar;
   GtkWidget *lbl_app_update_bar;
+  GtkWidget *app_update_progress_bar;
+  GtkWidget *lbl_app_update_progress;
+  CnAppRelease *app_release;
   gchar *app_release_url;
   gboolean app_check_running;
+  gboolean app_update_running;
+  gboolean app_update_confirming;
+  gboolean app_update_installed;
   gboolean app_auto_checked;
   guint app_check_timeout;
 
@@ -1555,6 +1567,881 @@ on_install_pack_clicked (GtkButton *button, CnWindow *self)
   g_object_unref (task);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Self-update: download, verify SHA256SUMS, install, restart                */
+/* ------------------------------------------------------------------------- */
+
+static void set_app_update_buttons (CnWindow *self, gboolean can_install,
+                                    gboolean can_restart);
+static void set_app_update_progress (CnWindow *self, gboolean visible,
+                                     gdouble fraction, const gchar *text);
+
+typedef struct
+{
+  CnWindow *window;
+  gchar *version;
+  gchar *asset_name;
+  gchar *asset_url;
+  gchar *sums_url;
+  gchar *sums_dest;
+  gchar *dest;
+  guint64 expected_size;
+  CnUpdateAssetKind kind;
+} AppUpdateRequest;
+
+typedef struct
+{
+  gboolean ok;
+  gchar *error;
+  gchar *version;
+  gchar *asset_name;
+} AppUpdateResult;
+
+typedef struct
+{
+  CnWindow *window;
+  gdouble fraction;
+  gchar *text;
+} AppUpdateStatus;
+
+static void
+app_update_request_free (AppUpdateRequest *request)
+{
+  if (request == NULL)
+    return;
+
+  if (request->window != NULL)
+    g_object_unref (request->window);
+
+  g_free (request->version);
+  g_free (request->asset_name);
+  g_free (request->asset_url);
+  g_free (request->sums_url);
+  g_free (request->sums_dest);
+  g_free (request->dest);
+  g_free (request);
+}
+
+static void
+app_update_result_free (AppUpdateResult *result)
+{
+  if (result == NULL)
+    return;
+
+  g_free (result->error);
+  g_free (result->version);
+  g_free (result->asset_name);
+  g_free (result);
+}
+
+/* GtkInfoBar is marked no-show-all so the initial window show_all leaves the
+ * reminder hidden. Showing the bar therefore has to opt in for the duration
+ * of show_all, then restore the flag so later window-level show_all calls
+ * don't resurrect a dismissed bar. Children that opt out of show_all (the
+ * install/restart button) are still controlled explicitly by
+ * set_app_update_buttons(). */
+static void
+show_app_update_bar (CnWindow *self)
+{
+  if (self->app_update_bar == NULL)
+    return;
+
+  gtk_widget_set_no_show_all (self->app_update_bar, FALSE);
+  gtk_widget_show_all (self->app_update_bar);
+  gtk_widget_set_no_show_all (self->app_update_bar, TRUE);
+}
+
+static gboolean
+remove_stale_update_file (const gchar *path, GError **error)
+{
+  if (path == NULL || *path == '\0')
+    return TRUE;
+
+  if (g_unlink (path) == 0)
+    {
+      g_info ("Removed stale update file %s", path);
+      return TRUE;
+    }
+
+  if (errno == ENOENT)
+    return TRUE;
+
+  gint saved_errno = errno;
+  g_set_error (error, G_IO_ERROR, g_io_error_from_errno (saved_errno),
+               "Cannot remove the stale update file '%s': %s", path,
+               g_strerror (saved_errno));
+  return FALSE;
+}
+
+static gboolean
+app_update_status_idle (gpointer data)
+{
+  AppUpdateStatus *status = data;
+  CnWindow *self = status->window;
+
+  if (self->app_update_running)
+    {
+      if (self->app_update_progress_bar != NULL && status->fraction >= 0.0)
+        gtk_progress_bar_set_fraction (
+          GTK_PROGRESS_BAR (self->app_update_progress_bar), status->fraction);
+
+      if (self->lbl_app_update_progress != NULL)
+        {
+          if (status->text != NULL)
+            gtk_label_set_text (GTK_LABEL (self->lbl_app_update_progress),
+                                status->text);
+          gtk_widget_show (self->lbl_app_update_progress);
+        }
+
+      if (self->app_update_progress_bar != NULL)
+        gtk_widget_show (self->app_update_progress_bar);
+
+      if (self->lbl_app_update_bar != NULL && status->text != NULL)
+        {
+          gchar *line = g_strdup_printf ("NCPD update: %s", status->text);
+          gtk_label_set_text (GTK_LABEL (self->lbl_app_update_bar), line);
+          g_free (line);
+        }
+
+      show_app_update_bar (self);
+    }
+
+  g_object_unref (self);
+  g_free (status->text);
+  g_free (status);
+  return G_SOURCE_REMOVE;
+}
+
+static void
+app_update_post_status (CnWindow *self, gdouble fraction,
+                        const gchar *text)
+{
+  AppUpdateStatus *status = g_new0 (AppUpdateStatus, 1);
+
+  status->window = g_object_ref (self);
+  status->fraction = fraction;
+  status->text = g_strdup (text);
+  g_idle_add (app_update_status_idle, status);
+}
+
+typedef struct
+{
+  CnWindow *window;
+  const gchar *version;
+} AppUpdateDownloadContext;
+
+static void
+app_update_download_progress (guint64 received, guint64 total,
+                              gpointer user_data)
+{
+  AppUpdateDownloadContext *context = user_data;
+  guint percent = total > 0
+                    ? (guint) (((gdouble) received * 100.0) / (gdouble) total)
+                    : 0;
+  gchar *text;
+
+  if (total > 0)
+    text = g_strdup_printf ("Downloading NCPD %s… %u%% (%" G_GUINT64_FORMAT
+                            " / %" G_GUINT64_FORMAT " bytes)",
+                            context->version != NULL ? context->version : "?",
+                            percent, received, total);
+  else
+    text = g_strdup_printf ("Downloading NCPD %s… (%" G_GUINT64_FORMAT
+                            " bytes received)",
+                            context->version != NULL ? context->version : "?",
+                            received);
+
+  app_update_post_status (context->window,
+                          total > 0 ? (gdouble) received / (gdouble) total
+                                    : -1.0,
+                          text);
+  g_free (text);
+}
+
+static gchar **
+app_update_build_install_argv (CnUpdateAssetKind kind,
+                               const gchar *path,
+                               GError **error)
+{
+  gchar *pkexec = g_find_program_in_path ("pkexec");
+
+  if (pkexec == NULL)
+    {
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                           "pkexec was not found. Install polkit (or run the "
+                           "installer manually from the release page).");
+      return NULL;
+    }
+
+  GPtrArray *argv = g_ptr_array_new_with_free_func (g_free);
+  g_ptr_array_add (argv, pkexec);
+
+  switch (kind)
+    {
+    case CN_UPDATE_ASSET_DEB:
+      {
+        gchar *tool = g_find_program_in_path ("apt-get");
+
+        if (tool != NULL)
+          {
+            g_ptr_array_add (argv, tool);
+            g_ptr_array_add (argv, g_strdup ("-o"));
+            g_ptr_array_add (argv, g_strdup ("APT::Sandbox::User=root"));
+            g_ptr_array_add (argv, g_strdup ("-y"));
+            g_ptr_array_add (argv, g_strdup ("install"));
+            g_ptr_array_add (argv, g_strdup (path));
+            break;
+          }
+
+        tool = g_find_program_in_path ("dpkg");
+
+        if (tool != NULL)
+          {
+            g_ptr_array_add (argv, tool);
+            g_ptr_array_add (argv, g_strdup ("-i"));
+            g_ptr_array_add (argv, g_strdup (path));
+            break;
+          }
+
+        g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                             "Neither apt-get nor dpkg was found to install "
+                             "the Debian package.");
+        g_ptr_array_free (argv, TRUE);
+        return NULL;
+      }
+
+    case CN_UPDATE_ASSET_RPM:
+      {
+        gchar *tool = g_find_program_in_path ("dnf");
+
+        if (tool != NULL)
+          {
+            g_ptr_array_add (argv, tool);
+            g_ptr_array_add (argv, g_strdup ("install"));
+            g_ptr_array_add (argv, g_strdup ("-y"));
+            g_ptr_array_add (argv, g_strdup (path));
+            break;
+          }
+
+        tool = g_find_program_in_path ("rpm");
+
+        if (tool != NULL)
+          {
+            g_ptr_array_add (argv, tool);
+            g_ptr_array_add (argv, g_strdup ("-Uvh"));
+            g_ptr_array_add (argv, g_strdup (path));
+            break;
+          }
+
+        g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                             "Neither dnf nor rpm was found to install the RPM "
+                             "package.");
+        g_ptr_array_free (argv, TRUE);
+        return NULL;
+      }
+
+    case CN_UPDATE_ASSET_ARCH:
+      {
+        gchar *pacman = g_find_program_in_path ("pacman");
+
+        if (pacman == NULL)
+          {
+            g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                                 "pacman was not found to install the Arch "
+                                 "package.");
+            g_ptr_array_free (argv, TRUE);
+            return NULL;
+          }
+
+        g_ptr_array_add (argv, pacman);
+        g_ptr_array_add (argv, g_strdup ("-U"));
+        g_ptr_array_add (argv, g_strdup ("--noconfirm"));
+        g_ptr_array_add (argv, g_strdup (path));
+        break;
+      }
+
+    case CN_UPDATE_ASSET_TARBALL:
+      {
+        gchar *tar = g_find_program_in_path ("tar");
+        gchar *shell = g_find_program_in_path ("sh");
+
+        if (tar == NULL)
+          {
+            g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                                 "tar was not found to install the generic "
+                                 "Linux tarball.");
+            g_free (shell);
+            g_ptr_array_free (argv, TRUE);
+            return NULL;
+          }
+
+        if (shell == NULL)
+          shell = g_strdup ("/bin/sh");
+
+        /* Extract into / and refresh the desktop/icon caches in the same
+         * elevated invocation so the update needs only one authentication
+         * prompt and the new launcher/icon are immediately visible. */
+        const gchar *script =
+          "\"$1\" --no-same-owner -C / -xzf \"$2\" || exit $?; "
+          "if command -v update-desktop-database >/dev/null 2>&1; then "
+          "update-desktop-database -q /usr/share/applications || :; fi; "
+          "if command -v gtk-update-icon-cache >/dev/null 2>&1; then "
+          "gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || :; fi";
+
+        g_ptr_array_add (argv, shell);
+        g_ptr_array_add (argv, g_strdup ("-c"));
+        g_ptr_array_add (argv, g_strdup (script));
+        g_ptr_array_add (argv, g_strdup ("ncpd-install"));
+        g_ptr_array_add (argv, tar);
+        g_ptr_array_add (argv, g_strdup (path));
+        break;
+      }
+
+    default:
+      g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                           "No installer is available for this release asset.");
+      g_ptr_array_free (argv, TRUE);
+      return NULL;
+    }
+
+  g_ptr_array_add (argv, NULL);
+  return (gchar **) g_ptr_array_free (argv, FALSE);
+}
+
+static void
+app_update_worker (GTask *task, gpointer source, gpointer task_data,
+                   GCancellable *cancellable)
+{
+  (void) source;
+
+  AppUpdateRequest *request = task_data;
+  CnWindow *self = request->window;
+  AppUpdateResult *result = g_new0 (AppUpdateResult, 1);
+  result->version = g_strdup (request->version);
+  result->asset_name = g_strdup (request->asset_name);
+
+  GError *error = NULL;
+  gchar *sums_text = NULL;
+  gchar *expected = NULL;
+  gchar *install_path = NULL;
+  gchar *extract_dir = NULL;
+  gchar **argv = NULL;
+  gchar *stdout_text = NULL;
+  gchar *stderr_text = NULL;
+
+  app_update_post_status (self, -1.0, "Downloading SHA256SUMS…");
+
+  if (!remove_stale_update_file (request->sums_dest, &error))
+    goto done;
+
+  if (!cn_download_file (request->sums_url, request->sums_dest, cancellable,
+                         NULL, NULL, &error))
+    goto done;
+
+  if (!g_file_get_contents (request->sums_dest, &sums_text, NULL, &error))
+    goto done;
+
+  expected = cn_updates_lookup_sha256 (sums_text, request->asset_name, &error);
+
+  if (expected == NULL)
+    goto done;
+
+  gboolean verified = g_file_test (request->dest, G_FILE_TEST_IS_REGULAR) &&
+                     cn_updates_verify_file (request->dest, expected,
+                                             request->expected_size, NULL);
+
+  if (!verified)
+    {
+      /* Never resume from an unverified asset: a stale or tampered partial
+       * file could otherwise poison the Range download. Always start the
+       * self-update asset from a clean file, then verify the checksum. */
+      if (!remove_stale_update_file (request->dest, &error))
+        goto done;
+
+      app_update_post_status (self, 0.0,
+                              "Downloading verified release asset…");
+
+      AppUpdateDownloadContext download_context = { self, request->version };
+
+      if (!cn_download_file (request->asset_url, request->dest, cancellable,
+                             app_update_download_progress, &download_context,
+                             &error))
+        goto done;
+
+      app_update_post_status (self, 1.0, "Verifying SHA-256 checksum…");
+
+      if (!cn_updates_verify_file (request->dest, expected,
+                                   request->expected_size, &error))
+        {
+          g_unlink (request->dest);
+          goto done;
+        }
+    }
+
+  app_update_post_status (self, 1.0,
+                          "Checksum verified. Installing with administrator "
+                          "authentication…");
+
+  install_path = g_strdup (request->dest);
+
+  if (request->kind == CN_UPDATE_ASSET_ARCH)
+    {
+      extract_dir = cn_archive_extract_temp (request->dest, &error);
+
+      if (extract_dir == NULL)
+        goto done;
+
+      GDir *dir = g_dir_open (extract_dir, 0, &error);
+
+      if (dir == NULL)
+        goto done;
+
+      const gchar *entry;
+      gboolean found_package = FALSE;
+
+      while ((entry = g_dir_read_name (dir)) != NULL)
+        {
+          if (g_str_has_prefix (entry, "ncpd-") &&
+              strstr (entry, ".pkg.tar.") != NULL)
+            {
+              g_free (install_path);
+              install_path = g_build_filename (extract_dir, entry, NULL);
+              found_package = TRUE;
+              break;
+            }
+        }
+
+      g_dir_close (dir);
+
+      if (!found_package)
+        {
+          g_set_error_literal (&error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
+                               "The Arch release archive does not contain a "
+                               "ncpd package (.pkg.tar.*).");
+          goto done;
+        }
+    }
+
+  argv = app_update_build_install_argv (request->kind, install_path, &error);
+
+  if (argv == NULL)
+    goto done;
+
+  gint wait_status = 0;
+
+  if (!g_spawn_sync (NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL,
+                     &stdout_text, &stderr_text, &wait_status, &error))
+    goto done;
+
+  gboolean exited_normally = WIFEXITED (wait_status);
+  gint exit_code = exited_normally ? WEXITSTATUS (wait_status) : -1;
+
+  if (!exited_normally || exit_code != 0)
+    {
+      if (exit_code == 126 || exit_code == 127)
+        {
+          result->error = g_strdup (
+            "Administrator authentication was cancelled or not authorized. "
+            "The update was not installed.");
+        }
+      else
+        {
+          const gchar *detail = stderr_text != NULL && *stderr_text != '\0'
+                                  ? stderr_text
+                                  : (stdout_text != NULL &&
+                                     *stdout_text != '\0'
+                                       ? stdout_text
+                                       : "The installer produced no output.");
+          gchar *trimmed = g_strstrip (g_strdup (detail));
+
+          if (strlen (trimmed) > 1200)
+            {
+              gchar *tail = g_strdup (trimmed + strlen (trimmed) - 1200);
+              g_free (trimmed);
+              trimmed = tail;
+            }
+
+          result->error = exited_normally
+                            ? g_strdup_printf (
+                                "The package installer exited with status %d: "
+                                "%s", exit_code, trimmed)
+                            : g_strdup_printf (
+                                "The package installer was terminated before "
+                                "finishing: %s", trimmed);
+          g_free (trimmed);
+        }
+
+      goto done;
+    }
+
+  result->ok = TRUE;
+  app_update_post_status (self, 1.0, "NCPD update installed and verified.");
+
+done:
+  if (!result->ok && result->error == NULL)
+    result->error = g_strdup (error != NULL ? error->message
+                                            : "The update could not be "
+                                              "completed.");
+
+  if (error != NULL)
+    g_warning ("NCPD self-update failed: %s", error->message);
+
+  if (argv != NULL)
+    g_strfreev (argv);
+
+  if (extract_dir != NULL)
+    {
+      cn_remove_tree (extract_dir);
+      g_free (extract_dir);
+    }
+
+  g_free (install_path);
+  g_free (expected);
+  g_free (sums_text);
+  g_free (stdout_text);
+  g_free (stderr_text);
+  g_clear_error (&error);
+
+  g_task_return_pointer (task, result,
+                         (GDestroyNotify) app_update_result_free);
+}
+
+static void
+on_app_update_finished (GObject *source, GAsyncResult *async_result,
+                        gpointer user_data)
+{
+  (void) user_data;
+
+  CnWindow *self = CN_WINDOW (source);
+  GError *error = NULL;
+  AppUpdateResult *result = g_task_propagate_pointer (G_TASK (async_result),
+                                                      &error);
+
+  self->app_update_running = FALSE;
+  gtk_widget_set_sensitive (self->btn_check_app, TRUE);
+  set_app_update_progress (self, FALSE, 0.0, NULL);
+
+  if (result == NULL || !result->ok)
+    {
+      const gchar *detail = result != NULL && result->error != NULL
+                              ? result->error
+                              : (error != NULL ? error->message
+                                               : "The update could not be "
+                                                 "completed.");
+      g_warning ("NCPD self-update failed: %s", detail);
+
+      gchar *text = g_strdup_printf ("NCPD update failed: %s", detail);
+      gtk_label_set_text (GTK_LABEL (self->lbl_app_update), text);
+
+      if (self->lbl_app_update_bar != NULL)
+        gtk_label_set_text (GTK_LABEL (self->lbl_app_update_bar), text);
+
+      show_app_update_bar (self);
+
+      self->app_update_installed = FALSE;
+      set_app_update_buttons (self, self->app_release != NULL, FALSE);
+      if (self->btn_open_release != NULL)
+        gtk_widget_set_sensitive (self->btn_open_release,
+                                  self->app_release_url != NULL &&
+                                  *self->app_release_url != '\0');
+      show_message (self, GTK_MESSAGE_ERROR, "NCPD update failed", detail);
+      g_free (text);
+    }
+  else
+    {
+      g_info ("NCPD self-update installed %s from %s",
+              result->version != NULL ? result->version : "?",
+              result->asset_name != NULL ? result->asset_name : "release asset");
+
+      self->app_update_installed = TRUE;
+
+      gchar *done = g_strdup_printf (
+        "NCPD %s is installed. Restart NCPD to use the new version.",
+        result->version != NULL ? result->version : "update");
+      gtk_label_set_text (GTK_LABEL (self->lbl_app_update), done);
+
+      if (self->lbl_app_update_bar != NULL)
+        gtk_label_set_text (GTK_LABEL (self->lbl_app_update_bar), done);
+
+      show_app_update_bar (self);
+      set_app_update_buttons (self, FALSE, TRUE);
+      g_free (done);
+    }
+
+  app_update_result_free (result);
+  g_clear_error (&error);
+}
+
+static void
+start_app_update (CnWindow *self, AppUpdateRequest *request)
+{
+  self->app_update_running = TRUE;
+  self->app_update_installed = FALSE;
+
+  gtk_widget_set_sensitive (self->btn_check_app, FALSE);
+  set_app_update_buttons (self, TRUE, FALSE);
+  set_app_update_progress (self, TRUE, 0.0,
+                           "Contacting GitHub release assets…");
+
+  gchar *status = g_strdup_printf ("Updating NCPD to %s…", request->version);
+  gtk_label_set_text (GTK_LABEL (self->lbl_app_update), status);
+  g_free (status);
+
+  if (self->lbl_app_update_bar != NULL)
+    {
+      gchar *bar = g_strdup_printf (
+        "Downloading NCPD %s and verifying its SHA-256 checksum before "
+        "installing…", request->version);
+      gtk_label_set_text (GTK_LABEL (self->lbl_app_update_bar), bar);
+      g_free (bar);
+    }
+
+  show_app_update_bar (self);
+
+  GTask *task = g_task_new (self, NULL, on_app_update_finished, self);
+  g_task_set_task_data (task, request,
+                        (GDestroyNotify) app_update_request_free);
+  g_task_run_in_thread (task, app_update_worker);
+  g_object_unref (task);
+}
+
+static void
+on_install_app_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+  g_info ("UI action: download and install app update");
+
+  if (self->app_update_running || self->app_check_running ||
+      self->app_update_confirming)
+    return;
+
+  if (self->app_release == NULL)
+    {
+      show_message (self, GTK_MESSAGE_INFO, "No update is loaded",
+                    "Use Check app update first to fetch the latest release "
+                    "and its assets.");
+      return;
+    }
+
+  gchar *os_id = NULL;
+  gchar *os_like = NULL;
+  gchar *arch = NULL;
+  cn_updates_detect_system (&os_id, &os_like, &arch);
+
+  GError *error = NULL;
+  CnUpdateAssetKind kind = CN_UPDATE_ASSET_NONE;
+  CnGithubAsset *asset = cn_updates_select_asset (self->app_release, os_id,
+                                                  os_like, arch, &kind,
+                                                  &error);
+
+  if (asset == NULL)
+    {
+      show_message (self, GTK_MESSAGE_WARNING, "No matching update asset",
+                    error != NULL ? error->message
+                                  : "This release has no installer for this "
+                                    "system. Open the release page instead.");
+      g_clear_error (&error);
+      g_free (os_id);
+      g_free (os_like);
+      g_free (arch);
+      return;
+    }
+
+  CnGithubAsset *sums_asset = cn_updates_find_asset (self->app_release,
+                                                     "SHA256SUMS");
+
+  if (sums_asset == NULL || sums_asset->url == NULL ||
+      *sums_asset->url == '\0')
+    {
+      show_message (self, GTK_MESSAGE_WARNING, "Update checksum unavailable",
+                    "This release does not publish a SHA256SUMS asset, so "
+                    "NCPD refuses to install it automatically. Open the "
+                    "release page to install it manually.");
+      g_free (os_id);
+      g_free (os_like);
+      g_free (arch);
+      return;
+    }
+
+  /* Snapshot the release and asset details before the blocking confirmation
+   * dialog: a timed background check can complete while the dialog spins the
+   * main loop and replace self->app_release. */
+  gchar *version = g_strdup (self->app_release->version);
+  gchar *asset_name = g_strdup (asset->name);
+  gchar *asset_url = g_strdup (asset->url);
+  gchar *sums_url = g_strdup (sums_asset->url);
+  guint64 asset_size = asset->size;
+
+  gchar *size_text = asset_size > 0 ? g_format_size (asset_size)
+                                    : g_strdup ("unknown size");
+  gchar *detail = g_strdup_printf (
+    "NCPD %s will download %s (%s) and SHA256SUMS from GitHub, verify the "
+    "file's SHA-256 digest, and install it for %s (%s). The installer runs "
+    "with administrator authentication; cancelling that prompt leaves your "
+    "system unchanged. After installation, restart NCPD to use the new "
+    "version.",
+    version != NULL ? version : "update",
+    asset_name, size_text,
+    os_id != NULL && *os_id != '\0' ? os_id : "this Linux system",
+    arch != NULL && *arch != '\0' ? arch : "unknown architecture");
+
+  GtkWidget *dialog = gtk_message_dialog_new (
+    GTK_WINDOW (self), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+    GTK_MESSAGE_QUESTION, GTK_BUTTONS_NONE,
+    "Install NCPD %s?", version != NULL ? version : "update");
+  gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
+                                            "%s", detail);
+  gtk_dialog_add_button (GTK_DIALOG (dialog), "Cancel",
+                         GTK_RESPONSE_CANCEL);
+  GtkWidget *install_button = gtk_dialog_add_button (
+    GTK_DIALOG (dialog), "Download & install", GTK_RESPONSE_ACCEPT);
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (install_button), "suggested-action");
+  self->app_update_confirming = TRUE;
+  gint response = gtk_dialog_run (GTK_DIALOG (dialog));
+  self->app_update_confirming = FALSE;
+  gtk_widget_destroy (dialog);
+
+  g_free (detail);
+  g_free (size_text);
+
+  if (response != GTK_RESPONSE_ACCEPT)
+    {
+      g_info ("Self-update cancelled by user");
+      g_free (version);
+      g_free (asset_name);
+      g_free (asset_url);
+      g_free (sums_url);
+      g_free (os_id);
+      g_free (os_like);
+      g_free (arch);
+      return;
+    }
+
+  gchar *downloads = downloads_dir ();
+  gchar *updates_dir = g_build_filename (downloads, "updates", NULL);
+  gchar *dest = g_build_filename (updates_dir, asset_name, NULL);
+  gchar *sums_dest = g_build_filename (updates_dir, "SHA256SUMS", NULL);
+
+  AppUpdateRequest *request = g_new0 (AppUpdateRequest, 1);
+  request->window = g_object_ref (self);
+  request->version = g_strdup (version);
+  request->asset_name = g_strdup (asset_name);
+  request->asset_url = g_strdup (asset_url);
+  request->sums_url = g_strdup (sums_url);
+  request->sums_dest = g_strdup (sums_dest);
+  request->dest = g_strdup (dest);
+  request->expected_size = asset_size;
+  request->kind = kind;
+
+  g_free (downloads);
+  g_free (updates_dir);
+  g_free (dest);
+  g_free (sums_dest);
+  g_free (version);
+  g_free (asset_name);
+  g_free (asset_url);
+  g_free (sums_url);
+  g_free (os_id);
+  g_free (os_like);
+  g_free (arch);
+
+  start_app_update (self, request);
+}
+
+static void
+restart_ncpd (CnWindow *self)
+{
+  gchar *executable = NULL;
+  gchar *link = g_file_read_link ("/proc/self/exe", NULL);
+
+  if (link != NULL)
+    {
+      gsize length = strlen (link);
+      const gchar *suffix = " (deleted)";
+
+      if (length > strlen (suffix) &&
+          g_str_has_suffix (link, suffix))
+        link[length - strlen (suffix)] = '\0';
+
+      if (g_file_test (link, G_FILE_TEST_IS_EXECUTABLE))
+        executable = g_strdup (link);
+    }
+
+  g_free (link);
+
+  if (executable == NULL &&
+      g_file_test ("/usr/bin/ncpd", G_FILE_TEST_IS_EXECUTABLE))
+    executable = g_strdup ("/usr/bin/ncpd");
+  else if (executable == NULL &&
+           g_file_test ("/usr/local/bin/ncpd", G_FILE_TEST_IS_EXECUTABLE))
+    executable = g_strdup ("/usr/local/bin/ncpd");
+  else if (executable == NULL)
+    executable = g_find_program_in_path ("ncpd");
+
+  if (executable == NULL)
+    {
+      show_message (self, GTK_MESSAGE_WARNING, "Cannot restart NCPD",
+                    "The new ncpd executable could not be located. Close "
+                    "NCPD and start it again.");
+      return;
+    }
+
+  gchar *basename = g_path_get_basename (executable);
+
+  if (g_strcmp0 (basename, "ncpd") != 0)
+    {
+      show_message (self, GTK_MESSAGE_WARNING, "Cannot restart NCPD",
+                    "The running executable is not the installed ncpd "
+                    "binary. Close NCPD and start ncpd again.");
+      g_free (basename);
+      g_free (executable);
+      return;
+    }
+
+  g_free (basename);
+
+  g_info ("Restarting NCPD via %s", executable);
+
+  GError *error = NULL;
+  gchar pid_text[32];
+  g_snprintf (pid_text, sizeof pid_text, "%ld", (long) getpid ());
+  gchar *argv[] = {
+    (gchar *) "/bin/sh", (gchar *) "-c",
+    (gchar *) "while kill -0 \"$2\" 2>/dev/null; do sleep 0.1; done; "
+              "exec \"$1\"",
+    (gchar *) "ncpd-restart", executable, pid_text, NULL
+  };
+
+  if (!g_spawn_async (NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL,
+                      &error))
+    {
+      show_message (self, GTK_MESSAGE_ERROR, "Cannot restart NCPD",
+                    error != NULL ? error->message
+                                  : "The restart helper could not be started.");
+      g_clear_error (&error);
+      g_free (executable);
+      return;
+    }
+
+  g_free (executable);
+
+  GApplication *application = G_APPLICATION (
+    gtk_window_get_application (GTK_WINDOW (self)));
+
+  if (application != NULL)
+    g_application_quit (application);
+  else
+    gtk_widget_destroy (GTK_WIDGET (self));
+}
+
+static void
+on_restart_app_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+  g_info ("UI action: restart NCPD for update");
+  restart_ncpd (self);
+}
 
 /* ------------------------------------------------------------------------- */
 /* Play                                                                      */
@@ -1573,6 +2460,7 @@ typedef struct
   gchar *page_url;
   gchar *error;
   gchar *version;
+  CnAppRelease *release; /* owned full release when newer */
   gboolean newer;
   gboolean automatic;
 } AppCheckResult;
@@ -1598,6 +2486,7 @@ app_check_result_free (AppCheckResult *result)
   g_free (result->page_url);
   g_free (result->error);
   g_free (result->version);
+  cn_app_release_free (result->release);
   g_free (result);
 }
 
@@ -1642,6 +2531,9 @@ app_check_worker (GTask *task,
           "NCPD %s is up to date (latest release: %s).",
           request->version != NULL ? request->version : CN_VERSION,
           release->version);
+
+      result->release = release; /* ownership moves to the result */
+      release = NULL;
     }
 
   cn_app_release_free (release);
@@ -1650,19 +2542,82 @@ app_check_worker (GTask *task,
 }
 
 static void on_open_release_clicked (GtkButton *button, CnWindow *self);
+static void on_install_app_clicked (GtkButton *button, CnWindow *self);
+static void on_restart_app_clicked (GtkButton *button, CnWindow *self);
+static void restart_ncpd (CnWindow *self);
 
 static void
-show_app_update_reminder (CnWindow *self, const gchar *version)
+set_app_update_buttons (CnWindow *self, gboolean can_install,
+                        gboolean can_restart)
+{
+  if (self->btn_install_app != NULL)
+    {
+      gtk_button_set_label (GTK_BUTTON (self->btn_install_app),
+                            can_restart ? "Update installed"
+                                        : "Download & install update");
+      gtk_widget_set_sensitive (self->btn_install_app,
+                                can_install && !self->app_update_running);
+      gtk_widget_set_visible (self->btn_install_app, can_install);
+    }
+
+  if (self->btn_restart_app != NULL)
+    {
+      gtk_widget_set_sensitive (self->btn_restart_app,
+                                can_restart && !self->app_update_running);
+      gtk_widget_set_visible (self->btn_restart_app, can_restart);
+    }
+
+  if (self->btn_bar_install != NULL)
+    {
+      gtk_button_set_label (GTK_BUTTON (self->btn_bar_install),
+                            can_restart ? "Restart NCPD"
+                                        : "Download & install");
+      gtk_widget_set_sensitive (self->btn_bar_install,
+                                (can_install || can_restart) &&
+                                !self->app_update_running);
+      gtk_widget_set_visible (self->btn_bar_install,
+                              can_install || can_restart);
+    }
+}
+
+static void
+set_app_update_progress (CnWindow *self, gboolean visible,
+                         gdouble fraction, const gchar *text)
+{
+  if (self->app_update_progress_bar != NULL)
+    {
+      if (fraction >= 0.0)
+        gtk_progress_bar_set_fraction (
+          GTK_PROGRESS_BAR (self->app_update_progress_bar), fraction);
+      gtk_widget_set_visible (self->app_update_progress_bar, visible);
+    }
+
+  if (self->lbl_app_update_progress != NULL)
+    {
+      if (text != NULL)
+        gtk_label_set_text (GTK_LABEL (self->lbl_app_update_progress), text);
+      gtk_widget_set_visible (self->lbl_app_update_progress, visible);
+    }
+}
+
+static void
+show_app_update_reminder (CnWindow *self, const gchar *version,
+                          gboolean notify)
 {
   if (self->app_update_bar != NULL && self->lbl_app_update_bar != NULL)
     {
       gchar *text = g_strdup_printf (
-        "NCPD %s is available. You are running %s.",
+        "NCPD %s is available (installed: %s). Download & install verifies "
+        "the release asset against SHA256SUMS before installing.",
         version, CN_VERSION);
       gtk_label_set_text (GTK_LABEL (self->lbl_app_update_bar), text);
-      gtk_widget_show_all (self->app_update_bar);
+      show_app_update_bar (self);
+      set_app_update_buttons (self, TRUE, FALSE);
       g_free (text);
     }
+
+  if (!notify)
+    return;
 
   GApplication *application = G_APPLICATION (
     gtk_window_get_application (GTK_WINDOW (self)));
@@ -1671,8 +2626,8 @@ show_app_update_reminder (CnWindow *self, const gchar *version)
     {
       gchar *title = g_strdup_printf ("NCPD %s is available", version);
       gchar *body = g_strdup_printf (
-        "You are running %s. Open the Updates page to see what changed and "
-        "download the new release.", CN_VERSION);
+        "You are running %s. Open NCPD and choose Download & install to "
+        "verify and install the update.", CN_VERSION);
       GNotification *notification = g_notification_new (title);
 
       g_notification_set_body (notification, body);
@@ -1716,7 +2671,13 @@ on_app_check_finished (GObject *source, GAsyncResult *result,
                               : (error != NULL ? error->message
                                                : "Update check failed"));
 
-      gtk_widget_set_sensitive (self->btn_open_release, FALSE);
+      gtk_widget_set_sensitive (
+        self->btn_open_release,
+        self->app_release_url != NULL && *self->app_release_url != '\0');
+      set_app_update_buttons (self,
+                              self->app_release != NULL &&
+                                !self->app_update_installed,
+                              self->app_update_installed);
     }
   else
     {
@@ -1730,8 +2691,51 @@ on_app_check_finished (GObject *source, GAsyncResult *result,
                                 self->app_release_url != NULL &&
                                 *self->app_release_url != '\0');
 
-      if (checked->automatic && checked->newer && checked->version != NULL)
-        show_app_update_reminder (self, checked->version);
+      gboolean already_installed =
+        self->app_update_installed && self->app_release != NULL &&
+        checked->version != NULL &&
+        g_strcmp0 (self->app_release->version, checked->version) == 0;
+
+      if (checked->newer && checked->release != NULL && checked->version != NULL)
+        {
+          if (already_installed)
+            {
+              g_clear_pointer (&self->app_release, cn_app_release_free);
+              self->app_release = checked->release;
+              checked->release = NULL;
+
+              gchar *done = g_strdup_printf (
+                "NCPD %s is installed. Restart NCPD to use the new version.",
+                checked->version);
+              gtk_label_set_text (GTK_LABEL (self->lbl_app_update), done);
+              if (self->lbl_app_update_bar != NULL)
+                gtk_label_set_text (GTK_LABEL (self->lbl_app_update_bar),
+                                    done);
+              show_app_update_bar (self);
+              set_app_update_progress (self, FALSE, 0.0, NULL);
+              set_app_update_buttons (self, FALSE, TRUE);
+              g_free (done);
+            }
+          else
+            {
+              g_clear_pointer (&self->app_release, cn_app_release_free);
+              self->app_release = checked->release;
+              checked->release = NULL;
+              self->app_update_installed = FALSE;
+              set_app_update_progress (self, FALSE, 0.0, NULL);
+              show_app_update_reminder (self, checked->version,
+                                        checked->automatic);
+            }
+        }
+      else
+        {
+          g_clear_pointer (&self->app_release, cn_app_release_free);
+          self->app_update_installed = FALSE;
+          set_app_update_progress (self, FALSE, 0.0, NULL);
+          set_app_update_buttons (self, FALSE, FALSE);
+          if (self->app_update_bar != NULL)
+            gtk_widget_hide (self->app_update_bar);
+        }
     }
 
   app_check_result_free (checked);
@@ -1741,7 +2745,8 @@ on_app_check_finished (GObject *source, GAsyncResult *result,
 static void
 start_app_check (CnWindow *self, gboolean automatic)
 {
-  if (self->app_check_running)
+  if (self->app_check_running || self->app_update_running ||
+      self->app_update_confirming)
     return;
 
   CnSettings *settings = cn_settings_load ();
@@ -1760,6 +2765,10 @@ start_app_check (CnWindow *self, gboolean automatic)
            automatic ? "yes" : "no");
   gtk_widget_set_sensitive (self->btn_check_app, FALSE);
   gtk_widget_set_sensitive (self->btn_open_release, FALSE);
+  if (self->btn_install_app != NULL)
+    gtk_widget_set_sensitive (self->btn_install_app, FALSE);
+  if (self->btn_bar_install != NULL)
+    gtk_widget_set_sensitive (self->btn_bar_install, FALSE);
   gtk_label_set_text (GTK_LABEL (self->lbl_app_update),
                       "Checking GitHub releases…");
 
@@ -1813,8 +2822,26 @@ on_app_update_bar_response (GtkInfoBar *bar, gint response, CnWindow *self)
 {
   g_info ("UI action: app update bar response %d", response);
 
+  if (response == GTK_RESPONSE_APPLY)
+    {
+      if (self->app_update_installed)
+        restart_ncpd (self);
+      else
+        on_install_app_clicked (NULL, self);
+      return;
+    }
+
+  if (response == GTK_RESPONSE_YES)
+    {
+      restart_ncpd (self);
+      return;
+    }
+
   if (response == GTK_RESPONSE_ACCEPT)
-    on_open_release_clicked (NULL, self);
+    {
+      on_open_release_clicked (NULL, self);
+      return;
+    }
 
   gtk_widget_hide (GTK_WIDGET (bar));
 }
@@ -5774,6 +6801,12 @@ build_app_update_bar (CnWindow *self)
                                  GTK_INFO_BAR (bar))),
                       self->lbl_app_update_bar, TRUE, TRUE, 0);
 
+  self->btn_bar_install = gtk_info_bar_add_button (
+    GTK_INFO_BAR (bar), "Download & install", GTK_RESPONSE_APPLY);
+  gtk_widget_set_no_show_all (self->btn_bar_install, TRUE);
+  gtk_widget_set_visible (self->btn_bar_install, FALSE);
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->btn_bar_install), "suggested-action");
   gtk_info_bar_add_button (GTK_INFO_BAR (bar), "View release",
                            GTK_RESPONSE_ACCEPT);
   g_signal_connect (bar, "response",
@@ -5885,18 +6918,50 @@ build_updates (CnWindow *self)
   gtk_label_set_line_wrap (GTK_LABEL (self->lbl_app_update), TRUE);
   gtk_label_set_selectable (GTK_LABEL (self->lbl_app_update), TRUE);
 
+  self->app_update_progress_bar = gtk_progress_bar_new ();
+  gtk_widget_set_no_show_all (self->app_update_progress_bar, TRUE);
+  gtk_widget_set_visible (self->app_update_progress_bar, FALSE);
+  self->lbl_app_update_progress = gtk_label_new (NULL);
+  gtk_label_set_xalign (GTK_LABEL (self->lbl_app_update_progress), 0.0f);
+  gtk_label_set_line_wrap (GTK_LABEL (self->lbl_app_update_progress), TRUE);
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->lbl_app_update_progress),
+    "dim-label");
+  gtk_widget_set_no_show_all (self->lbl_app_update_progress, TRUE);
+  gtk_widget_set_visible (self->lbl_app_update_progress, FALSE);
+
   GtkWidget *app_actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
   self->btn_check_app = gtk_button_new_with_label ("Check app update");
+  self->btn_install_app = gtk_button_new_with_label (
+    "Download & install update");
+  self->btn_restart_app = gtk_button_new_with_label ("Restart NCPD");
   self->btn_open_release = gtk_button_new_with_label ("Open release page");
   self->btn_open_log = gtk_button_new_with_label ("Open log file");
+  gtk_widget_set_sensitive (self->btn_install_app, FALSE);
+  gtk_widget_set_no_show_all (self->btn_install_app, TRUE);
+  gtk_widget_set_visible (self->btn_install_app, FALSE);
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->btn_install_app),
+    "suggested-action");
+  gtk_widget_set_sensitive (self->btn_restart_app, FALSE);
+  gtk_widget_set_no_show_all (self->btn_restart_app, TRUE);
+  gtk_widget_set_visible (self->btn_restart_app, FALSE);
   gtk_widget_set_sensitive (self->btn_open_release, FALSE);
   g_signal_connect (self->btn_check_app, "clicked",
                     G_CALLBACK (on_check_app_clicked), self);
+  g_signal_connect (self->btn_install_app, "clicked",
+                    G_CALLBACK (on_install_app_clicked), self);
+  g_signal_connect (self->btn_restart_app, "clicked",
+                    G_CALLBACK (on_restart_app_clicked), self);
   g_signal_connect (self->btn_open_release, "clicked",
                     G_CALLBACK (on_open_release_clicked), self);
   g_signal_connect (self->btn_open_log, "clicked",
                     G_CALLBACK (on_open_log_clicked), self);
   gtk_box_pack_start (GTK_BOX (app_actions), self->btn_check_app, FALSE,
+                      FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (app_actions), self->btn_install_app, FALSE,
+                      FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (app_actions), self->btn_restart_app, FALSE,
                       FALSE, 0);
   gtk_box_pack_start (GTK_BOX (app_actions), self->btn_open_release, FALSE,
                       FALSE, 0);
@@ -5907,6 +6972,10 @@ build_updates (CnWindow *self)
                       make_section_label ("NCPD APPLICATION"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (app_card), self->lbl_app_update, FALSE, FALSE,
                       0);
+  gtk_box_pack_start (GTK_BOX (app_card), self->app_update_progress_bar,
+                      FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (app_card), self->lbl_app_update_progress,
+                      FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (app_card), app_actions, FALSE, FALSE, 0);
 
   gtk_box_pack_start (GTK_BOX (box),
@@ -6990,6 +8059,7 @@ cn_window_dispose (GObject *object)
   g_clear_pointer (&self->store_query, g_free);
   g_clear_pointer (&self->store_sort_key, g_free);
   g_clear_pointer (&self->app_release_url, g_free);
+  g_clear_pointer (&self->app_release, cn_app_release_free);
   g_clear_pointer (&self->mods_dir, g_free);
   g_clear_pointer (&self->registry_packages, g_ptr_array_unref);
   g_clear_pointer (&self->registry_filter, g_free);
@@ -7402,7 +8472,7 @@ rebuild_registry_model (CnWindow *self)
       package->update_available =
         found != NULL && mod->version != NULL && *mod->version != '\0' &&
         found->version != NULL && *found->version != '\0' &&
-        g_strcmp0 (mod->version, found->version) != 0;
+        cn_updates_version_compare (mod->version, found->version) > 0;
 
       g_ptr_array_add (self->registry_packages, package);
     }
@@ -8117,25 +9187,33 @@ update_case_file (CnWindow *self)
       gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_files), "");
     }
 
+  gboolean can_resolve = package->violation && package->pack_mod != NULL &&
+                         !package->core;
+  gboolean has_package_dir = package->disk_mod != NULL &&
+                             package->disk_mod->path != NULL &&
+                             g_file_test (package->disk_mod->path,
+                                          G_FILE_TEST_IS_DIR);
   gtk_widget_set_sensitive (self->btn_case_resolve, TRUE);
   gtk_widget_set_sensitive (self->btn_case_load_order,
                             package->pack_mod != NULL);
-  gtk_widget_set_sensitive (
-    self->btn_case_open_dir,
-    package->disk_mod != NULL && package->disk_mod->path != NULL &&
-    g_file_test (package->disk_mod->path, G_FILE_TEST_IS_DIR));
+  gtk_widget_set_sensitive (self->btn_case_open_dir,
+                            has_package_dir || self->mods_dir != NULL);
 
   if (self->btn_case_resolve != NULL)
-    gtk_button_set_label (GTK_BUTTON (self->btn_case_resolve),
-                          package->violation
-                            ? "[ RESOLVE VIOLATION ]"
-                            : "[ RUN COMPATIBILITY SCAN ]");
+    gtk_button_set_label (
+      GTK_BUTTON (self->btn_case_resolve),
+      can_resolve
+        ? "[ RESOLVE VIOLATION ]"
+        : (package->violation ? "[ INSPECT VIOLATION ]"
+                              : "[ OPEN COMPATIBILITY SCAN ]"));
   if (self->btn_case_load_order != NULL)
     gtk_button_set_label (GTK_BUTTON (self->btn_case_load_order),
                           "[ MANAGE LOAD ORDER SEQUENCE ]");
   if (self->btn_case_open_dir != NULL)
-    gtk_button_set_label (GTK_BUTTON (self->btn_case_open_dir),
-                          "[ OPEN DIRECTORY IN FILE EXPLORER ]");
+    gtk_button_set_label (
+      GTK_BUTTON (self->btn_case_open_dir),
+      has_package_dir ? "[ OPEN PACKAGE DIRECTORY ]"
+                      : "[ OPEN MODS LIBRARY ]");
 
   if (self->case_schematic != NULL)
     gtk_widget_queue_draw (self->case_schematic);
@@ -8232,8 +9310,8 @@ on_registry_action_clicked (GtkButton *button, CnWindow *self)
                   package->key);
           show_message (self, GTK_MESSAGE_INFO, "Package folder missing",
                         "No folder matches this pack entry and no pinned "
-                        "Nexus file is available. Install the mod archive from "
-                        "the Quarantine / Conflicts page.");
+                        "Nexus download is available. Install the mod archive "
+                        "from the Quarantine page instead.");
         }
       return;
     }
@@ -8542,22 +9620,25 @@ build_registry_row (CnWindow *self, RegistryPackage *package)
   gboolean has_nexus = package->pack_mod != NULL &&
                        package->pack_mod->nexus_mod_id > 0 &&
                        package->pack_mod->file_id > 0;
-  GtkWidget *action = gtk_button_new_with_label (
-    package->installed ? "UNINSTALL" : (has_nexus ? "INSTALL" : "MISSING"));
+  const gchar *action_label = package->installed ? "UNINSTALL"
+                                                 : (has_nexus ? "INSTALL"
+                                                              : "DETAILS");
+  GtkWidget *action = gtk_button_new_with_label (action_label);
   gtk_style_context_add_class (gtk_widget_get_style_context (action),
                                "cn-row-button");
+  gtk_widget_set_tooltip_text (
+    action,
+    package->installed
+      ? (package->update_available
+           ? "Remove this package folder from disk (the pack version differs)"
+           : "Remove this package folder from disk")
+      : (has_nexus ? "Download and install the pinned Nexus file"
+                   : "Show why this package has no folder or download"));
   g_object_set_data_full (G_OBJECT (action), "pkg-key",
                           g_strdup (package->key), g_free);
   g_signal_connect (action, "clicked",
                     G_CALLBACK (on_registry_action_clicked), self);
   gtk_box_pack_start (GTK_BOX (actions), action, FALSE, FALSE, 0);
-
-  GtkWidget *state_label = gtk_label_new (
-    package->deployed ? "DEPLOYED"
-                      : (package->selected ? "READY" : "OFFLINE"));
-  gtk_style_context_add_class (gtk_widget_get_style_context (state_label),
-                               "cn-registry-action-state");
-  gtk_box_pack_start (GTK_BOX (actions), state_label, FALSE, FALSE, 0);
 
   GtkWidget *sw = gtk_switch_new ();
   gtk_switch_set_active (GTK_SWITCH (sw), package->selected);
