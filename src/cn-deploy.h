@@ -2,7 +2,7 @@
 
 #include <glib.h>
 
-/* One file that Cyber Nexus will place in the game directory. */
+/* One file that NCPD will place in the game directory. */
 typedef struct
 {
   gchar *relative; /* path below the game root */
@@ -17,7 +17,7 @@ typedef struct
   GPtrArray *files; /* CnDeployFile * */
 } CnDeployment;
 
-/* <library>/steamapps/cyber-nexus for a normal Steam install, or a
+/* <library>/steamapps/ncpd for a normal Steam install, or a
  * game-local directory when the path is not a Steam layout. */
 gchar *cn_deploy_staging_root (const gchar *game_path);
 gchar *cn_deploy_journal_path (const gchar *game_path);

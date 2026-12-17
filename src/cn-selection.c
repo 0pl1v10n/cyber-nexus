@@ -1,5 +1,7 @@
 #include "cn-selection.h"
 
+#include "cn-util.h"
+
 #include <errno.h>
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
@@ -51,6 +53,25 @@ array_new (void)
 
 gchar *
 cn_selection_default_path (void)
+{
+  const gchar *override = cn_env_override ("SETTINGS_FILE");
+
+  if (override != NULL && *override != '\0')
+    {
+      /* Keep test/development selection data next to an overridden settings
+       * file instead of touching the real user config directory. */
+      gchar *dir = g_path_get_dirname (override);
+      gchar *path = g_build_filename (dir, "selection.json", NULL);
+      g_free (dir);
+      return path;
+    }
+
+  return g_build_filename (g_get_user_config_dir (), "ncpd",
+                           "selection.json", NULL);
+}
+
+gchar *
+cn_selection_legacy_path (void)
 {
   return g_build_filename (g_get_user_config_dir (), "cyber-nexus",
                            "selection.json", NULL);

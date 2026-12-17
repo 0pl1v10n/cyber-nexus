@@ -160,7 +160,7 @@ CnApp *
 cn_app_new (void)
 {
   return g_object_new (CN_TYPE_APP,
-                       "application-id", "io.github._0pl1v10n.CyberNexus",
+                       "application-id", "io.github._0pl1v10n.NCPD",
                        "flags", G_APPLICATION_HANDLES_COMMAND_LINE,
                        NULL);
 }

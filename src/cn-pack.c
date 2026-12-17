@@ -1,5 +1,6 @@
 #include "cn-pack.h"
 
+#include "cn-util.h"
 #include "config.h"
 
 #include <stdarg.h>
@@ -398,19 +399,31 @@ cn_pack_load_data (const gchar *data, gsize length, GError **error)
 gchar *
 cn_pack_default_path (void)
 {
-  const gchar *env = g_getenv ("CYBER_NEXUS_PACK_FILE");
+  const gchar *env = cn_env_override ("PACK_FILE");
 
   if (env != NULL && *env != '\0')
     return g_strdup (env);
 
   /* A pack downloaded through the Updates page always wins, so source-tree
    * checkouts and installed copies both pick up the newest manifest. */
-  gchar *user = g_build_filename (g_get_user_data_dir (), "cyber-nexus",
+  gchar *user = g_build_filename (g_get_user_data_dir (), "ncpd",
                                   "pack.json", NULL);
 
   if (g_file_test (user, G_FILE_TEST_IS_REGULAR))
     return user;
 
+  /* Preserve a pack installed by the pre-rename Cyber Nexus build. */
+  gchar *legacy = g_build_filename (g_get_user_data_dir (), "cyber-nexus",
+                                    "pack.json", NULL);
+
+  if (g_file_test (legacy, G_FILE_TEST_IS_REGULAR))
+    {
+      g_free (user);
+      g_info ("Using legacy pack manifest %s", legacy);
+      return legacy;
+    }
+
+  g_free (legacy);
   g_free (user);
 
   const gchar *candidates[] = {

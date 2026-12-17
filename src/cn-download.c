@@ -73,7 +73,7 @@ cn_download_file (const gchar *url,
 
 #ifdef HAVE_LIBSOUP
   SoupSession *session = soup_session_new_with_options (
-    "timeout", 60, "user-agent", "CyberNexus/" CN_VERSION, NULL);
+    "timeout", 60, "user-agent", "NCPD/" CN_VERSION, NULL);
   SoupMessage *message = soup_message_new ("GET", url);
 
   if (message == NULL)

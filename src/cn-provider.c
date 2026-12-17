@@ -69,7 +69,7 @@ cn_provider_list (void)
     "open77",
     "OPEN//77",
     "Server-browser multiplayer with a standalone Windows launcher. "
-    "Cyber Nexus lists servers and hands the connect link to the launcher.",
+    "NCPD lists servers and hands the connect link to the launcher.",
     "https://open77.dev/",
     "open77://connect?server={server}",
     "https://open77.dev/api/v1/servers",

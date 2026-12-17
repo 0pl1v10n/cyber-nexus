@@ -442,7 +442,7 @@ cn_archive_extract (const gchar *archive_path,
 gchar *
 cn_archive_extract_temp (const gchar *archive_path, GError **error)
 {
-  gchar *base = g_build_filename (g_get_user_data_dir (), "cyber-nexus", "tmp",
+  gchar *base = g_build_filename (g_get_user_data_dir (), "ncpd", "tmp",
                                   NULL);
 
   if (g_mkdir_with_parents (base, 0755) != 0)

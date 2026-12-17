@@ -18,7 +18,7 @@ gboolean cn_archive_extract (const gchar *archive,
                              const gchar *dest,
                              GError **error);
 
-/* Extract to a fresh temporary directory under the Cyber Nexus data dir.
+/* Extract to a fresh temporary directory under the NCPD data dir.
  * Caller owns the returned path and should remove it recursively. */
 gchar *cn_archive_extract_temp (const gchar *archive, GError **error);
 

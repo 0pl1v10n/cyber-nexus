@@ -27,13 +27,13 @@ cn_deploy_staging_root (const gchar *game_path)
   if (marker != NULL)
     {
       gchar *prefix = g_strndup (game_path, (gsize) (marker - game_path));
-      gchar *root = g_build_filename (prefix, "steamapps", "cyber-nexus",
+      gchar *root = g_build_filename (prefix, "steamapps", "ncpd",
                                       "staging", NULL);
       g_free (prefix);
       return root;
     }
 
-  return g_build_filename (game_path, ".cyber-nexus", "staging", NULL);
+  return g_build_filename (game_path, ".ncpd", "staging", NULL);
 }
 
 gchar *

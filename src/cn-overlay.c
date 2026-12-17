@@ -46,7 +46,7 @@ builder_add_string (JsonBuilder *builder, const gchar *member, const gchar *valu
 gchar *
 cn_overlay_default_path (void)
 {
-  return g_build_filename (g_get_user_data_dir (), "cyber-nexus",
+  return g_build_filename (g_get_user_data_dir (), "ncpd",
                            "local-pack.json", NULL);
 }
 
@@ -73,7 +73,7 @@ cn_overlay_write (const gchar *path,
   json_builder_add_int_value (builder, 1);
 
   builder_add_string (builder, "source", "local");
-  builder_add_string (builder, "generated_by", "cyber-nexus");
+  builder_add_string (builder, "generated_by", "ncpd");
 
   json_builder_set_member_name (builder, "groups");
   json_builder_begin_array (builder);

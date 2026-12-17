@@ -6,7 +6,7 @@
 
 /* Capability-based provider adapters.
  *
- * Provider support is deliberately narrow: Cyber Nexus does not redistribute
+ * Provider support is deliberately narrow: NCPD does not redistribute
  * provider clients or pretend they run natively on Linux. Each adapter exposes
  * what it actually knows, and the UI shows the difference between "installed",
  * "supported on this platform", and "connectable". */

@@ -1,5 +1,5 @@
-project('cyber-nexus', 'c',
-  version: '0.1.4',
+project('ncpd', 'c',
+  version: '0.2.0',
   license: 'GPL-3.0-or-later',
   meson_version: '>=0.60.0',
   default_options: [
@@ -29,7 +29,7 @@ cc = meson.get_compiler('c')
 conf = configuration_data()
 conf.set('VERSION', meson.project_version())
 conf.set('DATADIR', join_paths(get_option('prefix'), get_option('datadir'),
-                               'cyber-nexus'))
+                               'ncpd'))
 conf.set('GITHUB_REPO', get_option('github_repo'))
 conf.set('HAVE_LIBSOUP', libsoup_dep.found())
 conf.set('HAVE_LIBARCHIVE', libarchive_dep.found())
@@ -47,6 +47,10 @@ foreach d : [libsoup_dep, libarchive_dep, sqlite_dep, libsecret_dep]
     deps += d
   endif
 endforeach
+math_dep = cc.find_library('m', required: false)
+if math_dep.found()
+  deps += math_dep
+endif
 
 # ---------------------------------------------------------------------------
 # Application
@@ -75,13 +79,13 @@ core_sources = files(
 )
 
 # Everything except main() is a static library so tests can link it directly.
-cn_core = static_library('cyber-nexus-core',
+cn_core = static_library('ncpd-core',
   core_sources,
   include_directories: include_directories('src', '.'),
   dependencies: deps,
 )
 
-executable('cyber-nexus',
+executable('ncpd',
   'src/main.c',
   include_directories: include_directories('src', '.'),
   link_with: cn_core,
@@ -103,9 +107,9 @@ test('ui-smoke', ui_smoke,
   env: [
     'XDG_DATA_HOME=' + join_paths(meson.current_build_dir(), 'test-data'),
     'XDG_CONFIG_HOME=' + join_paths(meson.current_build_dir(), 'test-config'),
-    'CYBER_NEXUS_MODS_DIR=' + join_paths(meson.current_build_dir(), 'test-mods'),
-    'CYBER_NEXUS_PACK_FILE=' + join_paths(meson.project_source_root(), 'pack', 'pack.json'),
-    'CYBER_NEXUS_NO_UPDATE_CHECK=1',
+    'NCPD_MODS_DIR=' + join_paths(meson.current_build_dir(), 'test-mods'),
+    'NCPD_PACK_FILE=' + join_paths(meson.project_source_root(), 'pack', 'pack.json'),
+    'NCPD_NO_UPDATE_CHECK=1',
     'STEAM_ROOT=' + join_paths(meson.current_build_dir(), 'test-steam'),
   ],
   timeout: 30,
@@ -125,26 +129,26 @@ test('unit-tests', unit_tests, timeout: 60)
 # ---------------------------------------------------------------------------
 datadir = get_option('datadir')
 
-install_data('data/io.github._0pl1v10n.CyberNexus.desktop',
+install_data('data/io.github._0pl1v10n.NCPD.desktop',
   install_dir: join_paths(datadir, 'applications'))
-install_data('data/io.github._0pl1v10n.CyberNexus.metainfo.xml',
+install_data('data/io.github._0pl1v10n.NCPD.metainfo.xml',
   install_dir: join_paths(datadir, 'metainfo'))
 install_data('data/style.css',
-  install_dir: join_paths(datadir, 'cyber-nexus'))
-install_data('data/io.github._0pl1v10n.CyberNexus.svg',
+  install_dir: join_paths(datadir, 'ncpd'))
+install_data('data/io.github._0pl1v10n.NCPD.svg',
   install_dir: join_paths(datadir, 'icons', 'hicolor', 'scalable', 'apps'))
 
 foreach size : ['16', '32', '48', '64', '128', '256', '512']
   install_data(
-    'data/icons/io.github._0pl1v10n.CyberNexus-' + size + '.png',
-    rename: 'io.github._0pl1v10n.CyberNexus.png',
+    'data/icons/io.github._0pl1v10n.NCPD-' + size + '.png',
+    rename: 'io.github._0pl1v10n.NCPD.png',
     install_dir: join_paths(datadir, 'icons', 'hicolor',
                             size + 'x' + size, 'apps'))
 endforeach
 install_data('pack/pack.json',
-  install_dir: join_paths(datadir, 'cyber-nexus'))
+  install_dir: join_paths(datadir, 'ncpd'))
 install_data('LICENSE',
-  install_dir: join_paths(datadir, 'licenses', 'cyber-nexus'))
+  install_dir: join_paths(datadir, 'licenses', 'ncpd'))
 
 summary({
   'Version': meson.project_version(),
@@ -153,4 +157,4 @@ summary({
   'libarchive (optional)': libarchive_dep.found(),
   'sqlite (optional)': sqlite_dep.found(),
   'libsecret (optional)': libsecret_dep.found(),
-}, section: 'Cyber Nexus')
+}, section: 'NCPD')

@@ -34,8 +34,8 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist
           git archive --format=tar.gz \
-            --prefix="cyber-nexus-$VERSION/" \
-            -o "dist/cyber-nexus-$VERSION-source.tar.gz" HEAD
+            --prefix="ncpd-$VERSION/" \
+            -o "dist/ncpd-$VERSION-source.tar.gz" HEAD
 
       - name: Upload source archive
         uses: actions/upload-artifact@v4
@@ -75,7 +75,7 @@ jobs:
           DESTDIR="$PWD/pkg" meson install -C build
           mkdir -p dist
           tar -C pkg -czf \
-            "dist/cyber-nexus-$VERSION-linux-x86_64.tar.gz" .
+            "dist/ncpd-$VERSION-linux-x86_64.tar.gz" .
 
       - name: Upload staged tarball
         uses: actions/upload-artifact@v4
@@ -139,12 +139,12 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           sed -i "s/^Version:.*/Version:        $VERSION/" \
-            packaging/rpm/cyber-nexus.spec
+            packaging/rpm/ncpd.spec
           git archive --format=tar.gz \
-            --prefix="cyber-nexus-$VERSION/" \
-            -o "/tmp/cyber-nexus-$VERSION.tar.gz" HEAD
+            --prefix="ncpd-$VERSION/" \
+            -o "/tmp/ncpd-$VERSION.tar.gz" HEAD
           mkdir -p dist .rpmbuild/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
-          rpmbuild -bb packaging/rpm/cyber-nexus.spec \
+          rpmbuild -bb packaging/rpm/ncpd.spec \
             --define "_topdir $PWD/.rpmbuild" \
             --define "_sourcedir /tmp" \
             --define "_rpmdir $PWD/dist"
@@ -185,12 +185,12 @@ jobs:
       - name: Prepare the PKGBUILD
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          SOURCE_TAR="source-dist/cyber-nexus-$VERSION-source.tar.gz"
+          SOURCE_TAR="source-dist/ncpd-$VERSION-source.tar.gz"
           SHA256=$(sha256sum "$SOURCE_TAR" | cut -d' ' -f1)
           sed -i "s/^pkgver=.*/pkgver=$VERSION/" packaging/arch/PKGBUILD
           sed -i "s/^sha256sums=.*/sha256sums=('$SHA256')/" \
             packaging/arch/PKGBUILD
-          cp "$SOURCE_TAR" "packaging/arch/cyber-nexus-$VERSION-source.tar.gz"
+          cp "$SOURCE_TAR" "packaging/arch/ncpd-$VERSION-source.tar.gz"
           chown -R builder:builder packaging/arch
 
       - name: Build Arch package
@@ -203,8 +203,8 @@ jobs:
           cp packaging/arch/PKGBUILD dist/PKGBUILD
           su builder -c 'cd packaging/arch && makepkg --printsrcinfo' \
             > "dist/.SRCINFO"
-          cp "dist/.SRCINFO" "dist/cyber-nexus-$VERSION.SRCINFO"
-          (cd dist && zip "cyber-nexus-$VERSION-arch-x86_64.zip" PKGBUILD .SRCINFO ./*.pkg.tar.*)
+          cp "dist/.SRCINFO" "dist/ncpd-$VERSION.SRCINFO"
+          (cd dist && zip "ncpd-$VERSION-arch-x86_64.zip" PKGBUILD .SRCINFO ./*.pkg.tar.*)
           # Keep only the zip as the Arch release asset.
           find dist -maxdepth 1 -type f ! -name '*.zip' -delete
 
@@ -242,7 +242,7 @@ jobs:
               --exclude='./dist' \
               --exclude='./result' \
               --exclude='./pkg' \
-              -czf "dist/cyber-nexus-$VERSION-nix-src.tar.gz" .
+              -czf "dist/ncpd-$VERSION-nix-src.tar.gz" .
 
       - name: Upload Nix source
         uses: actions/upload-artifact@v4
@@ -294,7 +294,7 @@ jobs:
           fi
 
           cat > release-notes.md <<EOF
-          Cyber Nexus $VERSION — Linux release.
+          NCPD $VERSION — Linux release.
 
           Native GTK3 manager for the curated Cyberpunk 2077 pack, with
           Steam/Proton launch, a Nexus store, a journaled mod deployment, and
@@ -309,21 +309,21 @@ jobs:
           ### Debian / Ubuntu
 
           \`\`\`sh
-          sudo apt install ./cyber-nexus_${VERSION}_amd64.deb
+          sudo apt install ./ncpd_${VERSION}_amd64.deb
           \`\`\`
 
           ### Fedora
 
           \`\`\`sh
-          sudo dnf install ./cyber-nexus-*.rpm
+          sudo dnf install ./ncpd-*.rpm
           \`\`\`
 
           ### Arch Linux
 
-          Download \`cyber-nexus-$VERSION-arch-x86_64.zip\`, extract it, then run:
+          Download \`ncpd-$VERSION-arch-x86_64.zip\`, extract it, then run:
 
           \`\`\`sh
-          unzip cyber-nexus-$VERSION-arch-x86_64.zip
+          unzip ncpd-$VERSION-arch-x86_64.zip
           makepkg -si
           \`\`\`
 
@@ -335,23 +335,23 @@ jobs:
           nix run github:$GITHUB_REPOSITORY
           \`\`\`
 
-          Or add the flake input and enable \`programs.cyber-nexus.enable\`.
+          Or add the flake input and enable \`programs.ncpd.enable\`.
 
           ### Generic tarball
 
           \`\`\`sh
-          sudo tar -C / -xzf cyber-nexus-$VERSION-linux-x86_64.tar.gz
+          sudo tar -C / -xzf ncpd-$VERSION-linux-x86_64.tar.gz
           sudo update-desktop-database /usr/share/applications
           \`\`\`
 
           ## Assets
 
-          - \`cyber-nexus_${VERSION}_amd64.deb\` — Debian/Ubuntu package
-          - \`cyber-nexus-*.rpm\` — Fedora package
-          - \`cyber-nexus-$VERSION-arch-x86_64.zip\` — Arch package (\`PKGBUILD\`, \`.SRCINFO\`, built package)
-          - \`cyber-nexus-$VERSION-nix-src.tar.gz\` plus the repository flake — Nix/NixOS
-          - \`cyber-nexus-$VERSION-linux-x86_64.tar.gz\` — generic install tree
-          - \`cyber-nexus-$VERSION-source.tar.gz\` — source archive
+          - \`ncpd_${VERSION}_amd64.deb\` — Debian/Ubuntu package
+          - \`ncpd-*.rpm\` — Fedora package
+          - \`ncpd-$VERSION-arch-x86_64.zip\` — Arch package (\`PKGBUILD\`, \`.SRCINFO\`, built package)
+          - \`ncpd-$VERSION-nix-src.tar.gz\` plus the repository flake — Nix/NixOS
+          - \`ncpd-$VERSION-linux-x86_64.tar.gz\` — generic install tree
+          - \`ncpd-$VERSION-source.tar.gz\` — source archive
           - \`pack.json\` — curated pack used by the Updates page
           - \`SHA256SUMS\` — checksums for every asset above
 
@@ -380,6 +380,6 @@ jobs:
             VERSION="${GITHUB_REF_NAME#v}"
             gh release create "$GITHUB_REF_NAME" \
               "${files[@]}" \
-              --title "Cyber Nexus $VERSION" \
+              --title "NCPD $VERSION" \
               --notes-file release-notes.md
           fi

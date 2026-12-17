@@ -18,6 +18,7 @@ typedef struct
 } CnSelection;
 
 gchar *cn_selection_default_path (void);
+gchar *cn_selection_legacy_path (void);
 
 CnSelection *cn_selection_new (void);
 CnSelection *cn_selection_for_playstyle (CnPack *pack, const gchar *playstyle_id);

@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github._0pl1v10n.CyberNexus</id>
+  <id>io.github._0pl1v10n.NCPD</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
-  <name>Cyber Nexus</name>
+  <name>NCPD</name>
   <summary>Curated Cyberpunk 2077 mod pack manager</summary>
   <developer id="io.github._0pl1v10n">
     <name>0pl1v10n</name>
   </developer>
-  <url type="homepage">https://github.com/0pl1v10n/cyber-nexus</url>
+  <url type="homepage">https://github.com/0pl1v10n/ncpd</url>
   <description>
     <p>
-      Cyber Nexus installs and manages a curated Cyberpunk 2077 mod pack on
+      NCPD installs and manages a curated Cyberpunk 2077 mod pack on
       Linux. It detects the Steam/Proton installation, tracks the installed game
       build, validates dependencies, and manages required and optional mods.
     </p>
@@ -23,6 +23,19 @@
     </p>
   </description>
   <releases>
+    <release version="0.2.0" date="2026-12-17">
+      <description>
+        <p>NCPD rename and tactical UI overhaul.</p>
+        <ul>
+          <li>Renamed the project, app id, binary, data directory, and repository to NCPD with legacy config and library migration.</li>
+          <li>New tactical header with live precinct, game target, deployment, and violation status chips plus a Deploy &amp; Launch action.</li>
+          <li>New Package Registry page with search, dynamic filter chips, live deployment status, per-package toggles, and compatibility case file.</li>
+          <li>Cairo schematic and conflict report for the selected package, with resolve and load-order actions.</li>
+          <li>New Precinct Logs page showing the rotating action log.</li>
+          <li>Refreshed store, settings, profiles, tools, and dashboard styling.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.4" date="2026-12-17">
       <description>
         <p>Page-by-page store browsing and reliable direct mod imports.</p>
@@ -58,6 +71,6 @@
       </description>
     </release>
   </releases>
-  <launchable type="desktop-id">io.github._0pl1v10n.CyberNexus.desktop</launchable>
+  <launchable type="desktop-id">io.github._0pl1v10n.NCPD.desktop</launchable>
   <content_rating type="oars-1.1"/>
 </component>

@@ -99,7 +99,7 @@ mod_from_meta (const gchar *mods_dir, const gchar *name,
   mod->category = g_strdup ((category != NULL && *category != '\0') ? category :
                             (source_label != NULL ? source_label : ""));
   mod->source = g_strdup (source_label != NULL && *source_label != '\0'
-                            ? source_label : "Cyber Nexus");
+                            ? source_label : "NCPD");
   mod->mod_id = mod_id != NULL ? g_ascii_strtoll (mod_id, NULL, 10) : 0;
   mod->file_id = file_id != NULL ? g_ascii_strtoll (file_id, NULL, 10) : 0;
   mod->personal = name_has_prefix (name, personal_prefixes);
@@ -130,7 +130,7 @@ cn_mods_scan (const gchar *mods_dir, const gchar *personal_prefixes)
         {
           g_ptr_array_add (mods, mod_from_meta (mods_dir, name, meta,
                                                 personal_prefixes,
-                                                "Cyber Nexus"));
+                                                "NCPD"));
           g_hash_table_destroy (meta);
         }
       g_free (meta_path);
@@ -311,28 +311,62 @@ add_loose_files_from_dir (GPtrArray *mods, GHashTable *seen_paths,
 gchar *
 cn_mods_default_dir (const gchar *steam_library, const gchar *game_path)
 {
-  const gchar *env = g_getenv ("CYBER_NEXUS_MODS_DIR");
+  const gchar *env = cn_env_override ("MODS_DIR");
 
   if (env != NULL && *env != '\0')
     return g_strdup (env);
 
-  /* Prefer a Cyber Nexus library inside the detected Steam library. */
+  /* Prefer a NCPD library inside the detected Steam library. Keep using a
+   * pre-rename cyber-nexus-mods folder when it already exists so owned mods
+   * are not orphaned. */
   if (steam_library != NULL && *steam_library != '\0')
     {
-      gchar *library = g_build_filename (steam_library, "cyber-nexus-mods", NULL);
+      gchar *legacy = g_build_filename (steam_library, "cyber-nexus-mods",
+                                        NULL);
+      gchar *library = g_build_filename (steam_library, "ncpd-mods", NULL);
+
+      if (!g_file_test (library, G_FILE_TEST_IS_DIR) &&
+          g_file_test (legacy, G_FILE_TEST_IS_DIR))
+        {
+          g_free (library);
+          return legacy;
+        }
+
+      g_free (legacy);
       g_mkdir_with_parents (library, 0755);
       return library;
     }
 
   if (game_path != NULL && *game_path != '\0')
     {
-      gchar *library = g_build_filename (game_path, "cyber-nexus-mods", NULL);
+      gchar *legacy = g_build_filename (game_path, "cyber-nexus-mods", NULL);
+      gchar *library = g_build_filename (game_path, "ncpd-mods", NULL);
+
+      if (!g_file_test (library, G_FILE_TEST_IS_DIR) &&
+          g_file_test (legacy, G_FILE_TEST_IS_DIR))
+        {
+          g_free (library);
+          return legacy;
+        }
+
+      g_free (legacy);
       g_mkdir_with_parents (library, 0755);
       return library;
     }
 
-  gchar *library = g_build_filename (g_get_user_data_dir (), "cyber-nexus",
+  gchar *library = g_build_filename (g_get_user_data_dir (), "ncpd",
                                      "mods", NULL);
+  gchar *legacy = g_build_filename (g_get_user_data_dir (), "cyber-nexus",
+                                    "mods", NULL);
+
+  if (!g_file_test (library, G_FILE_TEST_IS_DIR) &&
+      g_file_test (legacy, G_FILE_TEST_IS_DIR))
+    {
+      g_free (library);
+      return legacy;
+    }
+
+  g_free (legacy);
   g_mkdir_with_parents (library, 0755);
   return library;
 }
@@ -491,7 +525,7 @@ cn_mods_scan_sources (const gchar *mods_dir,
   GPtrArray *mods = g_ptr_array_new_with_free_func ((GDestroyNotify) cn_mod_free);
   GHashTable *seen = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
 
-  add_mods_from_dir (mods, seen, mods_dir, personal_prefixes, "Cyber Nexus", FALSE);
+  add_mods_from_dir (mods, seen, mods_dir, personal_prefixes, "NCPD", FALSE);
 
   /* Game install mod locations: REDmod/mods, CET Lua mods, RED4EXT plugins,
    * archive mod folders/loose archives, and tweak/audioware configs. */

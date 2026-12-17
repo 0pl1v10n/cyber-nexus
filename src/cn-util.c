@@ -5,6 +5,26 @@
 #include <sys/stat.h>
 #include <string.h>
 
+const gchar *
+cn_env_override (const gchar *suffix)
+{
+  if (suffix == NULL)
+    return NULL;
+
+  gchar *primary = g_strconcat ("NCPD_", suffix, NULL);
+  const gchar *value = g_getenv (primary);
+  g_free (primary);
+
+  if (value != NULL && *value != '\0')
+    return value;
+
+  gchar *legacy = g_strconcat ("CYBER_NEXUS_", suffix, NULL);
+  value = g_getenv (legacy);
+  g_free (legacy);
+
+  return value != NULL && *value != '\0' ? value : NULL;
+}
+
 GHashTable *
 cn_parse_ini_file (const char *path)
 {

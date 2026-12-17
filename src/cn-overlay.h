@@ -5,7 +5,7 @@
 #include <glib.h>
 
 /* Default location of the generated local overlay manifest:
- * ~/.local/share/cyber-nexus/local-pack.json */
+ * ~/.local/share/ncpd/local-pack.json */
 gchar *cn_overlay_default_path (void);
 
 /* Write a local overlay manifest containing the personal mods from @mods.

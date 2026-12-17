@@ -2,7 +2,7 @@
 
 #include <glib.h>
 
-/* Everything Cyber Nexus currently knows about the Steam install. */
+/* Everything NCPD currently knows about the Steam install. */
 typedef struct
 {
   gchar *library_path;      /* e.g. /home/user/Games/SteamLibrary         */

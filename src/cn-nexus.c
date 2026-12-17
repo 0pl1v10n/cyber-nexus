@@ -71,14 +71,58 @@ sha256_base64url (const gchar *text)
 static gchar *
 config_path (const gchar *name)
 {
+  return g_build_filename (g_get_user_config_dir (), "ncpd", name, NULL);
+}
+
+static gchar *
+legacy_config_path (const gchar *name)
+{
   return g_build_filename (g_get_user_config_dir (), "cyber-nexus", name, NULL);
+}
+
+/* Read a per-user state file written by NCPD, falling back to the file from
+ * the pre-rename Cyber Nexus config directory once. Writers always use the
+ * new location. */
+static gboolean
+read_config_file (const gchar *name, gchar **contents)
+{
+  gchar *path = config_path (name);
+  gboolean ok = g_file_get_contents (path, contents, NULL, NULL);
+
+  g_free (path);
+
+  if (ok)
+    return TRUE;
+
+  gchar *legacy = legacy_config_path (name);
+
+  ok = g_file_get_contents (legacy, contents, NULL, NULL);
+  g_free (legacy);
+  return ok;
+}
+
+static gboolean
+remove_config_file (const gchar *name)
+{
+  gchar *path = config_path (name);
+  gboolean removed = g_remove (path) == 0;
+
+  g_free (path);
+
+  gchar *legacy = legacy_config_path (name);
+
+  if (g_remove (legacy) == 0)
+    removed = TRUE;
+
+  g_free (legacy);
+  return removed;
 }
 
 static gboolean
 ensure_config_dir (GError **error)
 {
   gchar *directory = g_build_filename (g_get_user_config_dir (),
-                                       "cyber-nexus", NULL);
+                                       "ncpd", NULL);
   gboolean ok = g_mkdir_with_parents (directory, 0700) == 0;
 
   if (!ok)
@@ -121,7 +165,7 @@ http_request (const gchar *method,
 {
 #ifdef HAVE_LIBSOUP
   SoupSession *session = soup_session_new_with_options (
-    "timeout", 30, "user-agent", "CyberNexus/" CN_VERSION, NULL);
+    "timeout", 30, "user-agent", "NCPD/" CN_VERSION, NULL);
   SoupMessage *message = soup_message_new (method, url);
 
   if (message == NULL)
@@ -272,6 +316,15 @@ cn_nexus_token_path (void)
 
 #ifdef HAVE_LIBSECRET
 static const SecretSchema cn_secret_schema = {
+  .name = "io.github._0pl1v10n.NCPD.Token",
+  .flags = SECRET_SCHEMA_NONE,
+  .attributes = {
+    { "account", SECRET_SCHEMA_ATTRIBUTE_STRING },
+    { NULL, 0 },
+  },
+};
+
+static const SecretSchema cn_secret_legacy_schema = {
   .name = "io.github._0pl1v10n.CyberNexus.Token",
   .flags = SECRET_SCHEMA_NONE,
   .attributes = {
@@ -377,17 +430,29 @@ cn_nexus_token_load (void)
       secret_password_free (blob);
       return token;
     }
+
+  error = NULL;
+  blob = secret_password_lookup_sync (&cn_secret_legacy_schema, NULL, &error,
+                                      "account", "nexus", NULL);
+
+  if (error != NULL)
+    g_clear_error (&error);
+
+  if (blob != NULL)
+    {
+      CnNexusToken *token = token_from_json (blob);
+      secret_password_free (blob);
+      return token;
+    }
 #endif
 
-  gchar *path = cn_nexus_token_path ();
   gchar *contents = NULL;
   CnNexusToken *token = NULL;
 
-  if (g_file_get_contents (path, &contents, NULL, NULL))
+  if (read_config_file ("token.json", &contents))
     token = token_from_json (contents);
 
   g_free (contents);
-  g_free (path);
   return token;
 }
 
@@ -409,7 +474,7 @@ cn_nexus_token_save (CnNexusToken *token, GError **error)
 
   stored = secret_password_store_sync (&cn_secret_schema,
                                        SECRET_COLLECTION_DEFAULT,
-                                       "Cyber Nexus OAuth token", json,
+                                       "NCPD OAuth token", json,
                                        NULL, &secret_error,
                                        "account", "nexus", NULL);
 
@@ -452,11 +517,16 @@ cn_nexus_token_clear (void)
 
   if (error != NULL)
     g_clear_error (&error);
+
+  error = NULL;
+  secret_password_clear_sync (&cn_secret_legacy_schema, NULL, &error,
+                              "account", "nexus", NULL);
+
+  if (error != NULL)
+    g_clear_error (&error);
 #endif
 
-  gchar *path = cn_nexus_token_path ();
-  g_remove (path);
-  g_free (path);
+  remove_config_file ("token.json");
 }
 
 void
@@ -777,7 +847,7 @@ cn_nexus_finish_oauth (const gchar *callback_url, GError **error)
   gchar *path = pending_path ();
   gchar *contents = NULL;
 
-  if (!g_file_get_contents (path, &contents, NULL, NULL))
+  if (!read_config_file ("oauth-pending.json", &contents))
     {
       g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_FOUND,
                            "No pending OAuth request; start sign-in again");
@@ -809,7 +879,7 @@ cn_nexus_finish_oauth (const gchar *callback_url, GError **error)
   gchar *verifier = json_string_member (pending, "verifier");
   gchar *client_id = json_string_member (pending, "client_id");
   object_free (pending);
-  g_remove (path);
+  remove_config_file ("oauth-pending.json");
 
   if (g_strcmp0 (stored_state, state) != 0)
     {

@@ -72,8 +72,8 @@ CnPack *cn_pack_load_file (const gchar *path, GError **error);
 CnPack *cn_pack_load_data (const gchar *data, gsize length, GError **error);
 void cn_pack_free (CnPack *pack);
 
-/* Resolve the active pack manifest. Order: CYBER_NEXUS_PACK_FILE, ./pack/
- * pack.json, ~/.local/share/cyber-nexus/pack.json, then the installed data
+/* Resolve the active pack manifest. Order: NCPD_PACK_FILE, ./pack/
+ * pack.json, ~/.local/share/ncpd/pack.json, then the installed data
  * directory. Returns a newly allocated path even when no file exists. */
 gchar *cn_pack_default_path (void);
 

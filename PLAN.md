@@ -1,4 +1,4 @@
-# Cyber Nexus — Plan
+# NCPD — Plan
 
 Status: **prototype scaffold + architecture**. This document is the working
 plan; update it as milestones land.
@@ -7,7 +7,7 @@ plan; update it as milestones land.
 
 ## 1. Product definition
 
-**Cyber Nexus** is a native Linux (C + GTK3) client for a curated Cyberpunk 2077
+**NCPD** is a native Linux (C + GTK3) client for a curated Cyberpunk 2077
 enhancement pack. It is pack-first, not a generic mod manager with a list bolted
 on:
 
@@ -20,7 +20,7 @@ on:
   dependents.
 - A local overlay imports content the user already owns without hosting it.
 
-Cyber Nexus is standalone: it does not depend on, wrap, or reuse another mod
+NCPD is standalone: it does not depend on, wrap, or reuse another mod
 manager. It reads existing mod folders only to build the user's local overlay.
 
 Target: Cyberpunk 2077 on Steam/Proton, Linux only in v1.
@@ -43,7 +43,7 @@ Target: Cyberpunk 2077 on Steam/Proton, Linux only in v1.
 - Pack update lifecycle preserving user choices.
 - Local overlay import (`AssetSource`, `local_folder` default).
 - Multiplayer provider adapters: OPEN//77 → NightCoop → CyberMP.
-- Built-in “Graphite” theme with eased transitions and no wallpaper-derived palettes.
+- Built-in NCPD tactical theme (near-black navy, cyan accents, yellow CTA, red violation panels) with eased transitions and no wallpaper-derived palettes.
 - One-click Play through Steam/Proton, with running-state feedback.
 - Built-in anonymous Nexus store browsing plus authenticated one-click installs.
 - GitHub release channel for app and curated-pack updates.
@@ -74,7 +74,7 @@ Target: Cyberpunk 2077 on Steam/Proton, Linux only in v1.
 | Archives | libarchive |
 | Database | SQLite |
 | Secrets | libsecret |
-| App ID | `io.github._0pl1v10n.CyberNexus` |
+| App ID | `io.github._0pl1v10n.NCPD` |
 | License | GPL-3.0-or-later |
 | Steam app | `1091500` |
 | Nexus domain | `cyberpunk2077` |
@@ -96,7 +96,7 @@ Optional dependencies are detected at configure time and enabled per milestone.
 | Pack assets | `AssetSource` abstraction; `local_folder` default; binaries kept out of the public repo |
 | Pack hosting | Manifest + metadata in the public repo (tagged URL); `pack_source_url` configurable; assets served separately |
 | Deployment | Hardlink staging beside the Steam library, journaled apply/verify/undeploy |
-| Theming | Built-in Graphite stylesheet; layered dark surfaces, indigo accent, eased transitions, stack slide animation |
+| Theming | Built-in NCPD tactical stylesheet; near-black navy surfaces, cyan accents, yellow CTA, red violation panels, eased transitions, stack slide animation |
 | Outfits | Removed TFD ports are **personal-only**, imported locally, never hosted (see §13) |
 
 ---
@@ -107,7 +107,7 @@ Optional dependencies are detected at configure time and enabled per milestone.
 main.c
  └─ CnApp (GtkApplication)
      ├─ CnWindow (sidebar + stack)
-     ├─ CnTheme (built-in Graphite stylesheet loader)
+     ├─ CnTheme (built-in NCPD tactical stylesheet loader)
      └─ services (milestones)
          ├─ Steam    : libraryfolders.vdf, appmanifest, build tracking
          ├─ Pack     : manifest fetch/validate/version
@@ -134,10 +134,10 @@ Design rules:
 
 | Purpose | Path |
 |---|---|
-| Config | `~/.config/cyber-nexus/` (`settings.ini`, `selection.json`) |
-| Data | `~/.local/share/cyber-nexus/` (`pack.json`, `downloads/`, `assets/`, `backups/`, `logs/`) |
-| Mod library | `~/.local/share/cyber-nexus/mods/` (`CYBER_NEXUS_MODS_DIR` overrides) |
-| Staging | `<steam-library>/steamapps/cyber-nexus/staging/` |
+| Config | `~/.config/ncpd/` (`settings.ini`, `selection.json`) |
+| Data | `~/.local/share/ncpd/` (`pack.json`, `downloads/`, `assets/`, `backups/`, `logs/`) |
+| Mod library | `~/.local/share/ncpd/mods/` (`NCPD_MODS_DIR` overrides) |
+| Staging | `<steam-library>/steamapps/ncpd/staging/` |
 | Game | `<steam-library>/steamapps/common/Cyberpunk 2077/` |
 
 Staging lives beside the game so hardlinks stay on the same filesystem.
@@ -445,7 +445,7 @@ Hosting defaults:
 
 ### Deployment
 
-- Stage files under `<library>/steamapps/cyber-nexus/staging/`.
+- Stage files under `<library>/steamapps/ncpd/staging/`.
 - Hardlink into the game directory when possible; copy across filesystems.
 - Journal every write before it happens.
 - Verify by hash/size after deployment.
@@ -479,11 +479,13 @@ RED4ext from colliding.
 
 ## 16. Theme and store
 
-### Graphite theme
+### Tactical theme
 
 - `data/style.css` is the single source of truth; there is no wallpaper-derived
   palette and no Matugen dependency.
-- Layered graphite surfaces, one indigo accent, soft shadows, generous spacing.
+- Near-black navy surfaces, thin blue-gray borders, cyan accents, a bright yellow
+  Deploy & Launch CTA, red violation panels, and green deployed indicators,
+  with condensed headings and monospace readouts.
 - Short eased transitions on buttons, sidebar rows, entries, and store cards.
 - The main `GtkStack` uses a 180 ms left/right slide; card and control states
   are colour transitions rather than abrupt swaps.
@@ -499,7 +501,7 @@ RED4ext from colliding.
   newest file overall.
 - Premium users get a direct CDN download with resume; free users get the
   browser `nxm://` handoff and install from Files.
-- Uninstall removes only folders inside the Cyber Nexus library whose
+- Uninstall removes only folders inside the NCPD library whose
   `meta.ini` reports the matching Nexus mod id. Deployment must be undone
   first so the journal never references files from a removed mod.
 - Non-pack mods are clearly unsupported and are never auto-deployed.
@@ -510,6 +512,7 @@ RED4ext from colliding.
 
 | Page | Purpose |
 |---|---|
+| Package Registry | Tactical default page: live packages, search/filter chips, status, case-file compatibility report |
 | Dashboard | Play hero, game build, pack version, compatibility, deploy state |
 | Mods | Grouped list, required/optional badges, toggles, on-disk status, Nexus actions |
 | Store | Anonymous Nexus browse/search/sort, Premium one-click install, uninstall |
@@ -518,6 +521,7 @@ RED4ext from colliding.
 | Profiles | Playstyles and user profiles, multiplayer providers |
 | Downloads | Queue, progress, retry, disk usage |
 | Settings | Account, GitHub update repo, paths, pack source, update checks |
+| Precinct Logs | Tail of the rotating action/deployment/store log |
 
 The window uses a branded custom sidebar (not `GtkStackSidebar`) with a
 `GtkStack` of pages, and every page is styled through `data/style.css`.
@@ -539,7 +543,7 @@ Large lists use `GtkTreeView`/virtual models; never render thousands of widgets.
 
 | # | Milestone | State |
 |---|---|---|
-| 0 | Scaffold: Meson, GTK window/pages, config, logging, Graphite theme | **done (prototype)** |
+| 0 | Scaffold: Meson, GTK window/pages, config, logging, tactical NCPD theme | **done (prototype)** |
 | 1 | Steam detection, library discovery, build tracking | **done (prototype)** |
 | 2 | Pack manifest load/validate + DB schema | **partial (loader, validator, merge, seed manifest)** |
 | 3 | Asset sources + local overlay import + hashing | **partial (scan, overlay, SHA-256, archive installer)** |
@@ -595,7 +599,7 @@ Large lists use `GtkTreeView`/virtual models; never render thousands of widgets.
 ## 22. Repository layout
 
 ```
-cyber-nexus/
+ncpd/
 ├── PLAN.md
 ├── README.md
 ├── meson.build
@@ -605,7 +609,7 @@ cyber-nexus/
 ├── .github/workflows/ci.yml
 ├── packaging/
 │   ├── debian/build-deb.sh
-│   ├── rpm/cyber-nexus.spec
+│   ├── rpm/ncpd.spec
 │   └── arch/PKGBUILD
 ├── nix/
 │   └── module.nix
@@ -635,7 +639,7 @@ cyber-nexus/
 │   └── cn-util.{c,h}
 └── data/
     ├── style.css
-    ├── io.github._0pl1v10n.CyberNexus.desktop
-    ├── io.github._0pl1v10n.CyberNexus.metainfo.xml
-    └── io.github._0pl1v10n.CyberNexus.svg
+    ├── io.github._0pl1v10n.NCPD.desktop
+    ├── io.github._0pl1v10n.NCPD.metainfo.xml
+    └── io.github._0pl1v10n.NCPD.svg
 ```

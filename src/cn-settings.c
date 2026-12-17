@@ -11,12 +11,12 @@
 gchar *
 cn_settings_default_path (void)
 {
-  const gchar *override = g_getenv ("CYBER_NEXUS_SETTINGS_FILE");
+  const gchar *override = cn_env_override ("SETTINGS_FILE");
 
   if (override != NULL && *override != '\0')
     return g_strdup (override);
 
-  return g_build_filename (g_get_user_config_dir (), "cyber-nexus",
+  return g_build_filename (g_get_user_config_dir (), "ncpd",
                            "settings.ini", NULL);
 }
 
@@ -95,6 +95,26 @@ cn_settings_load (void)
   CnSettings *settings = g_new0 (CnSettings, 1);
   gchar *path = cn_settings_default_path ();
   GHashTable *values = cn_parse_ini_file (path);
+  const gchar *override = cn_env_override ("SETTINGS_FILE");
+
+  /* First launch after the NCPD rename: read the old settings file so the
+   * stored account/API key and preferences carry over. Saves always go to the
+   * new path. */
+  if (values == NULL && (override == NULL || *override == '\0'))
+    {
+      gchar *legacy = g_build_filename (g_get_user_config_dir (), "cyber-nexus",
+                                        "settings.ini", NULL);
+
+      if (g_file_test (legacy, G_FILE_TEST_IS_REGULAR))
+        {
+          values = cn_parse_ini_file (legacy);
+
+          if (values != NULL)
+            g_info ("Imported legacy settings from %s", legacy);
+        }
+
+      g_free (legacy);
+    }
 
   g_free (path);
 
@@ -124,6 +144,22 @@ cn_settings_load (void)
     {
       g_free (settings->github_repo);
       settings->github_repo = g_strdup (CN_GITHUB_REPO);
+    }
+  else if (g_strcmp0 (settings->github_repo, "0pl1v10n/cyber-nexus") == 0)
+    {
+      /* Follow the repository rename unless the user chose a custom repo. */
+      g_free (settings->github_repo);
+      settings->github_repo = g_strdup (CN_GITHUB_REPO);
+    }
+
+  if (settings->pack_source_url != NULL &&
+      strstr (settings->pack_source_url,
+              "github.com/0pl1v10n/cyber-nexus") != NULL)
+    {
+      g_free (settings->pack_source_url);
+      settings->pack_source_url = g_strdup_printf (
+        "https://github.com/%s/releases/latest/download/pack.json",
+        settings->github_repo);
     }
 
   if (settings->pack_source_url == NULL || *settings->pack_source_url == '\0')

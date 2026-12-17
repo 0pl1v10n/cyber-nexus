@@ -1,3 +1,5 @@
+#define _DEFAULT_SOURCE
+
 #include "cn-window.h"
 
 #include "config.h"
@@ -19,9 +21,14 @@
 #include "cn-store.h"
 #include "cn-theme.h"
 #include "cn-updates.h"
+#include "cn-util.h"
 
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
+#include <cairo.h>
+#include <math.h>
+#include <string.h>
+#include <sys/stat.h>
 
 #ifdef HAVE_LIBSOUP
 #include <libsoup/soup.h>
@@ -62,6 +69,35 @@ enum
   DCOL_COUNT
 };
 
+typedef struct
+{
+  gchar *target;       /* conflicting relative file path or violation note */
+  gchar *other_name;   /* package on the other side of the conflict */
+  gchar *other_version;
+  gboolean overwrite;  /* TRUE for a file-level overwrite conflict */
+} ConflictNote;
+
+typedef struct
+{
+  gchar *key;
+  gchar *name;
+  gchar *author;
+  gchar *version;
+  gchar *classification;
+  gchar *filter_id;
+  gchar *package_id;
+  CnPackMod *pack_mod;   /* borrowed from CnWindow.pack */
+  CnMod *disk_mod;       /* borrowed from CnWindow.mods */
+  gboolean selected;
+  gboolean installed;
+  gboolean core;
+  gboolean deployed;
+  gboolean violation;
+  gboolean update_available;
+  guint journal_files;
+  GPtrArray *conflict_notes; /* ConflictNote * */
+} RegistryPackage;
+
 struct _CnWindow
 {
   GtkApplicationWindow parent;
@@ -69,6 +105,45 @@ struct _CnWindow
   GtkWidget *stack;
   GtkWidget *sidebar_list;
   GtkWidget *lbl_side_account;
+  GtkWidget *lbl_core_modules;
+  GtkWidget *lbl_nav_compat;
+
+  /* Tactical header */
+  GtkWidget *lbl_chip_target;
+  GtkWidget *lbl_chip_packages;
+  GtkWidget *lbl_chip_inactive;
+  GtkWidget *lbl_chip_violations;
+  GtkWidget *btn_deploy_launch;
+
+  /* Package registry + case file */
+  GPtrArray *registry_packages;
+  GtkWidget *registry_search;
+  GtkWidget *registry_chips_box;
+  GtkWidget *registry_list;
+  GtkWidget *registry_empty_label;
+  gchar *registry_filter;
+  gchar *registry_selected_key;
+  gboolean registry_populating;
+  GtkWidget *case_schematic;
+  GtkWidget *lbl_case_name;
+  GtkWidget *lbl_case_meta;
+  GtkWidget *case_report_card;
+  GtkWidget *lbl_case_conflict_title;
+  GtkWidget *lbl_case_conflict_desc;
+  GtkWidget *lbl_case_conflict_files;
+  GtkWidget *lbl_case_footer;
+  GtkWidget *btn_case_resolve;
+  GtkWidget *btn_case_load_order;
+  GtkWidget *btn_case_open_dir;
+  gint64 scan_time;
+  guint scan_violations;
+  guint scan_inactive;
+  guint scan_deployed;
+  guint scan_integrity;
+
+  /* Precinct logs */
+  GtkWidget *log_text_view;
+  GtkWidget *lbl_log_path;
 
   /* Dashboard */
   GtkWidget *lbl_library;
@@ -478,6 +553,11 @@ find_playstyle (CnPack *pack, const gchar *id)
 static void refresh_data (CnWindow *self);
 static void update_play_state (CnWindow *self);
 static void populate_store (CnWindow *self);
+static void refresh_registry_view (CnWindow *self);
+static void load_log_tail (CnWindow *self);
+static void on_play_clicked (GtkButton *button, CnWindow *self);
+static void registry_apply_filters (CnWindow *self);
+static void rebuild_registry_chips (CnWindow *self);
 static void start_nxm_install (CnWindow *self,
                                gint64 mod_id,
                                gint64 file_id,
@@ -550,10 +630,12 @@ build_window_plan (CnWindow *self,
 }
 
 static void
-on_deploy_clicked (GtkButton *button, CnWindow *self)
+deploy_selected (CnWindow *self, gboolean launch_after)
 {
-  g_info ("UI action: deploy");
-  (void) button;
+  if (launch_after)
+    g_info ("UI action: deploy and launch");
+  else
+    g_info ("UI action: deploy");
 
   GPtrArray *missing = NULL;
   GPtrArray *conflicts = NULL;
@@ -606,39 +688,69 @@ on_deploy_clicked (GtkButton *button, CnWindow *self)
   GtkWidget *dialog = gtk_message_dialog_new (
     GTK_WINDOW (self), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
     missing->len > 0 ? GTK_MESSAGE_WARNING : GTK_MESSAGE_QUESTION,
-    GTK_BUTTONS_NONE, "Deploy %u files?", plan->files->len);
+    GTK_BUTTONS_NONE,
+    launch_after ? "Deploy %u files and launch?" : "Deploy %u files?",
+    plan->files->len);
   gtk_message_dialog_format_secondary_text (GTK_MESSAGE_DIALOG (dialog),
                                             "%s", details->str);
   gtk_dialog_add_buttons (GTK_DIALOG (dialog),
                           "Cancel", GTK_RESPONSE_CANCEL,
-                          "Deploy", GTK_RESPONSE_ACCEPT, NULL);
+                          launch_after ? "Deploy & Launch" : "Deploy",
+                          GTK_RESPONSE_ACCEPT, NULL);
   gint response = gtk_dialog_run (GTK_DIALOG (dialog));
   gtk_widget_destroy (dialog);
   g_string_free (details, TRUE);
 
-  if (response == GTK_RESPONSE_ACCEPT && plan->files->len > 0)
+  if (response == GTK_RESPONSE_ACCEPT)
     {
       gboolean ok = TRUE;
 
-      if (existing)
-        ok = cn_deployment_undeploy (self->game->game_path, &error);
+      if (plan->files->len > 0)
+        {
+          if (existing)
+            ok = cn_deployment_undeploy (self->game->game_path, &error);
 
-      if (ok && cn_deployment_apply (plan, self->game->game_path, &error))
-        show_message (self, GTK_MESSAGE_INFO, "Deployment complete",
-                      "All files were linked through the staging journal. "
-                      "Use Verify to compare them against the journal.");
+          if (ok)
+            ok = cn_deployment_apply (plan, self->game->game_path, &error);
+        }
+
+      if (!ok)
+        {
+          show_message (self, GTK_MESSAGE_ERROR, "Deployment failed",
+                        error != NULL ? error->message : "Unknown error");
+          g_clear_error (&error);
+        }
       else
-        show_message (self, GTK_MESSAGE_ERROR, "Deployment failed",
-                      error != NULL ? error->message : "Unknown error");
+        {
+          refresh_data (self);
 
-      g_clear_error (&error);
-      refresh_data (self);
+          if (launch_after)
+            on_play_clicked (NULL, self);
+          else
+            show_message (self, GTK_MESSAGE_INFO, "Deployment complete",
+                          "All files were linked through the staging journal. "
+                          "Use Verify to compare them against the journal.");
+        }
     }
 
   g_free (journal);
   g_ptr_array_unref (missing);
   g_ptr_array_unref (conflicts);
   cn_deployment_free (plan);
+}
+
+static void
+on_deploy_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+  deploy_selected (self, FALSE);
+}
+
+static void
+on_deploy_and_launch_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+  deploy_selected (self, TRUE);
 }
 
 static void
@@ -849,7 +961,7 @@ downloads_dir (void)
       return override;
     }
 
-  return g_build_filename (g_get_user_data_dir (), "cyber-nexus", "downloads",
+  return g_build_filename (g_get_user_data_dir (), "ncpd", "downloads",
                            NULL);
 }
 
@@ -926,7 +1038,7 @@ cn_window_handle_nxm (GtkWidget *window, const gchar *url)
                  (long long) mod_id, (long long) file_id);
       g_free (key);
       show_message (self, GTK_MESSAGE_WARNING, "Unsupported Nexus link",
-                    "Cyber Nexus only handles Cyberpunk 2077 mod files from "
+                    "NCPD only handles Cyberpunk 2077 mod files from "
                     "Nexus Mods.");
       return;
     }
@@ -1428,7 +1540,7 @@ on_install_pack_clicked (GtkButton *button, CnWindow *self)
   request->url = g_strdup (settings->pack_source_url);
   request->local_version = self->pack != NULL
                              ? g_strdup (self->pack->pack_version) : NULL;
-  request->dest = g_build_filename (g_get_user_data_dir (), "cyber-nexus",
+  request->dest = g_build_filename (g_get_user_data_dir (), "ncpd",
                                     "pack.json", NULL);
   cn_settings_free (settings);
 
@@ -1520,14 +1632,14 @@ app_check_worker (GTask *task,
 
       if (release->newer)
         result->message = g_strdup_printf (
-          "Cyber Nexus %s is available (you have %s).\n\n%s",
+          "NCPD %s is available (you have %s).\n\n%s",
           release->version,
           request->version != NULL ? request->version : CN_VERSION,
           release->notes != NULL && *release->notes != '\0'
             ? release->notes : "Open the release page to download it.");
       else
         result->message = g_strdup_printf (
-          "Cyber Nexus %s is up to date (latest release: %s).",
+          "NCPD %s is up to date (latest release: %s).",
           request->version != NULL ? request->version : CN_VERSION,
           release->version);
     }
@@ -1545,7 +1657,7 @@ show_app_update_reminder (CnWindow *self, const gchar *version)
   if (self->app_update_bar != NULL && self->lbl_app_update_bar != NULL)
     {
       gchar *text = g_strdup_printf (
-        "Cyber Nexus %s is available. You are running %s.",
+        "NCPD %s is available. You are running %s.",
         version, CN_VERSION);
       gtk_label_set_text (GTK_LABEL (self->lbl_app_update_bar), text);
       gtk_widget_show_all (self->app_update_bar);
@@ -1557,7 +1669,7 @@ show_app_update_reminder (CnWindow *self, const gchar *version)
 
   if (application != NULL)
     {
-      gchar *title = g_strdup_printf ("Cyber Nexus %s is available", version);
+      gchar *title = g_strdup_printf ("NCPD %s is available", version);
       gchar *body = g_strdup_printf (
         "You are running %s. Open the Updates page to see what changed and "
         "download the new release.", CN_VERSION);
@@ -1588,14 +1700,14 @@ on_app_check_finished (GObject *source, GAsyncResult *result,
 
   if (checked == NULL || checked->error != NULL)
     {
-      g_warning ("Cyber Nexus update check failed: %s",
+      g_warning ("NCPD update check failed: %s",
                  checked != NULL && checked->error != NULL
                    ? checked->error
                    : (error != NULL ? error->message : "unknown error"));
 
       if (checked != NULL && checked->automatic)
         gtk_label_set_text (GTK_LABEL (self->lbl_app_update),
-                            "Could not check for a Cyber Nexus update. Use "
+                            "Could not check for a NCPD update. Use "
                             "Check app update to try again.");
       else
         gtk_label_set_text (GTK_LABEL (self->lbl_app_update),
@@ -1608,7 +1720,7 @@ on_app_check_finished (GObject *source, GAsyncResult *result,
     }
   else
     {
-      g_info ("Cyber Nexus update check: local %s, latest %s%s",
+      g_info ("NCPD update check: local %s, latest %s%s",
               CN_VERSION, checked->version != NULL ? checked->version : "?",
               checked->newer ? " (newer available)" : " (up to date)");
       gtk_label_set_text (GTK_LABEL (self->lbl_app_update), checked->message);
@@ -1665,10 +1777,10 @@ auto_app_check (gpointer user_data)
 
   self->app_check_timeout = 0;
 
-  if (g_getenv ("CYBER_NEXUS_NO_UPDATE_CHECK") != NULL)
+  if (cn_env_override ("NO_UPDATE_CHECK") != NULL)
     {
       g_info ("Automatic app update check disabled by "
-              "CYBER_NEXUS_NO_UPDATE_CHECK");
+              "NCPD_NO_UPDATE_CHECK");
       return G_SOURCE_REMOVE;
     }
 
@@ -1963,7 +2075,8 @@ build_dashboard (CnWindow *self)
 {
   GtkWidget *box = make_page_box ();
 
-  gtk_box_pack_start (GTK_BOX (box), make_title ("Dashboard"), FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box),
+                      make_title ("ENVIRONMENT // DASHBOARD"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box),
                       make_subtitle ("Your game, pack and deployment status at "
                                      "a glance. Launch straight into "
@@ -2298,6 +2411,70 @@ on_playstyle_changed (GtkComboBox *combo, CnWindow *self)
   save_selection (self);
   populate_pack_view (self);
   update_playstyle_labels (self);
+  refresh_registry_view (self);
+}
+
+static void
+apply_mod_toggle (CnWindow *self, const gchar *key, gboolean enable)
+{
+  if (self->pack == NULL || self->selection == NULL || key == NULL)
+    return;
+
+  CnPackMod *mod = cn_pack_find_mod (self->pack, key);
+
+  if (mod == NULL || mod->role == CN_ROLE_CORE)
+    return;
+
+  g_info ("UI action: toggle mod %s -> %s", key, enable ? "on" : "off");
+
+  if (!enable)
+    {
+      GPtrArray *resolved = cn_deps_resolve_full (
+        self->pack, self->selection->groups, self->selection->enabled_mods,
+        self->selection->disabled_mods, NULL, NULL);
+      GPtrArray *dependents = cn_deps_dependents (self->pack, key, resolved);
+
+      g_ptr_array_unref (resolved);
+
+      if (dependents->len > 0)
+        {
+          gchar *names = join_mod_names (self->pack, dependents);
+          GtkWidget *dialog = gtk_message_dialog_new (
+            GTK_WINDOW (self), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+            GTK_MESSAGE_WARNING, GTK_BUTTONS_YES_NO,
+            "Disable “%s” and its dependents?", mod->name);
+          gtk_message_dialog_format_secondary_text (
+            GTK_MESSAGE_DIALOG (dialog),
+            "These enabled mods require it:\n\n%s\n\nDisabling them together "
+            "keeps the selection valid.", names);
+          gint response = gtk_dialog_run (GTK_DIALOG (dialog));
+          gtk_widget_destroy (dialog);
+          g_free (names);
+
+          if (response != GTK_RESPONSE_YES)
+            {
+              g_ptr_array_unref (dependents);
+              refresh_registry_view (self);
+              return;
+            }
+
+          for (guint i = 0; i < dependents->len; i++)
+            cn_selection_set_mod (self->selection,
+                                  g_ptr_array_index (dependents, i), FALSE);
+        }
+
+      g_ptr_array_unref (dependents);
+      cn_selection_set_mod (self->selection, key, FALSE);
+    }
+  else
+    {
+      cn_selection_set_mod (self->selection, key, TRUE);
+    }
+
+  save_selection (self);
+  populate_pack_view (self);
+  update_playstyle_labels (self);
+  refresh_registry_view (self);
 }
 
 static void
@@ -2334,74 +2511,20 @@ on_pack_toggled (GtkCellRendererToggle *renderer,
       return;
     }
 
-  g_info ("UI action: toggle %s %s -> %s", is_group ? "group" : "mod", key,
-          enabled ? "off" : "on");
-
   if (is_group)
     {
+      g_info ("UI action: toggle group %s -> %s", key,
+              enabled ? "off" : "on");
       cn_selection_set_group (self->selection, key, !enabled);
       save_selection (self);
       populate_pack_view (self);
       update_playstyle_labels (self);
+      refresh_registry_view (self);
       g_free (key);
       return;
     }
 
-  CnPackMod *mod = cn_pack_find_mod (self->pack, key);
-
-  if (mod == NULL || mod->role == CN_ROLE_CORE)
-    {
-      g_free (key);
-      return;
-    }
-
-  if (enabled)
-    {
-      GPtrArray *resolved = cn_deps_resolve_full (
-        self->pack, self->selection->groups, self->selection->enabled_mods,
-        self->selection->disabled_mods, NULL, NULL);
-      GPtrArray *dependents = cn_deps_dependents (self->pack, key, resolved);
-
-      g_ptr_array_unref (resolved);
-
-      if (dependents->len > 0)
-        {
-          gchar *names = join_mod_names (self->pack, dependents);
-          GtkWidget *dialog = gtk_message_dialog_new (
-            GTK_WINDOW (self), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
-            GTK_MESSAGE_WARNING, GTK_BUTTONS_YES_NO,
-            "Disable “%s” and its dependents?", mod->name);
-          gtk_message_dialog_format_secondary_text (
-            GTK_MESSAGE_DIALOG (dialog),
-            "These enabled mods require it:\n\n%s\n\nDisabling them together "
-            "keeps the selection valid.", names);
-          gint response = gtk_dialog_run (GTK_DIALOG (dialog));
-          gtk_widget_destroy (dialog);
-          g_free (names);
-
-          if (response != GTK_RESPONSE_YES)
-            {
-              g_ptr_array_unref (dependents);
-              g_free (key);
-              return;
-            }
-
-          for (guint i = 0; i < dependents->len; i++)
-            cn_selection_set_mod (self->selection,
-                                  g_ptr_array_index (dependents, i), FALSE);
-        }
-
-      g_ptr_array_unref (dependents);
-      cn_selection_set_mod (self->selection, key, FALSE);
-    }
-  else
-    {
-      cn_selection_set_mod (self->selection, key, TRUE);
-    }
-
-  save_selection (self);
-  populate_pack_view (self);
-  update_playstyle_labels (self);
+  apply_mod_toggle (self, key, !enabled);
   g_free (key);
 }
 
@@ -2617,7 +2740,8 @@ build_mods (CnWindow *self)
 
   GtkWidget *scroll = make_framed_scroll (self->pack_view);
 
-  gtk_box_pack_start (GTK_BOX (box), make_title ("Mods"), FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box),
+                      make_title ("LOAD ORDER // SEQUENCE"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box),
                       make_subtitle ("Required mods cannot be disabled. "
                                      "Optional groups and mods can be toggled; "
@@ -2769,8 +2893,8 @@ start_archive_install (CnWindow *self, const gchar *archive)
   if (self->mods_dir == NULL)
     {
       show_message (self, GTK_MESSAGE_ERROR, "No mods folder",
-                    "Cyber Nexus could not find a mods folder to install "
-                    "into. Set CYBER_NEXUS_MODS_DIR or install the game and "
+                    "NCPD could not find a mods folder to install "
+                    "into. Set NCPD_MODS_DIR or install the game and "
                     "rescan.");
       return;
     }
@@ -2794,7 +2918,7 @@ start_archive_install (CnWindow *self, const gchar *archive)
   GtkWidget *spinner = gtk_spinner_new ();
   GtkWidget *label = gtk_label_new (NULL);
   gchar *message = g_strdup_printf (
-    "Extracting and installing %s…\nCyber Nexus checks every archive path and "
+    "Extracting and installing %s…\nNCPD checks every archive path and "
     "rejects links, device nodes and parent traversal.", request->name);
 
   gtk_label_set_text (GTK_LABEL (label), message);
@@ -2830,8 +2954,8 @@ on_install_archive_clicked (GtkButton *button, CnWindow *self)
   if (self->mods_dir == NULL)
     {
       show_message (self, GTK_MESSAGE_ERROR, "No mods folder",
-                    "Cyber Nexus could not find a mods folder to install "
-                    "into. Set CYBER_NEXUS_MODS_DIR or install the game and "
+                    "NCPD could not find a mods folder to install "
+                    "into. Set NCPD_MODS_DIR or install the game and "
                     "rescan.");
       return;
     }
@@ -3045,10 +3169,11 @@ build_files (CnWindow *self)
   self->lbl_files_count = make_pill ("0 mods", "cn-pill-info");
   gtk_box_pack_start (GTK_BOX (toolbar), self->lbl_files_count, FALSE, FALSE, 0);
 
-  gtk_box_pack_start (GTK_BOX (box), make_title ("Files"), FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box),
+                      make_title ("QUARANTINE / CONFLICTS"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box),
                       make_subtitle ("Mods discovered on disk across the "
-                                     "Cyber Nexus library, the entire "
+                                     "NCPD library, the entire "
                                      "Cyberpunk Steam directory (REDmod, "
                                      "CET, RED4EXT, archive/pc/mod, r6 "
                                      "tweaks/audioware) and Amethyst's "
@@ -3690,7 +3815,7 @@ show_install_result (CnWindow *self, const StoreInstallResult *finished)
   GString *detail = g_string_new (NULL);
 
   g_string_append_printf (detail,
-                          "%s was installed into the Cyber Nexus mod "
+                          "%s was installed into the NCPD mod "
                           "library.\n%s",
                           name,
                           finished->installed != NULL
@@ -3748,7 +3873,7 @@ free_premium_handoff (CnWindow *self, gint64 mod_id)
     "Nexus does not allow direct CDN downloads for free accounts. The mod "
     "page opened in your browser with the files tab selected.\n\n"
     "Choose a file and press “Download with manager”. Your browser sends an "
-    "nxm:// link to Cyber Nexus, which downloads the archive, installs it in "
+    "nxm:// link to NCPD, which downloads the archive, installs it in "
     "the library and imports it into Cyberpunk through the deployment "
     "journal. Premium accounts install in one click.");
 }
@@ -3860,7 +3985,7 @@ start_nxm_install (CnWindow *self,
       gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "settings");
       show_message (
         self, GTK_MESSAGE_INFO, "Sign in to download nxm links",
-        "Cyber Nexus needs a Nexus OAuth sign-in or a personal API key in "
+        "NCPD needs a Nexus OAuth sign-in or a personal API key in "
         "Settings to resolve the nxm:// download link. Re-open the link from "
         "Nexus after signing in.");
       cn_nexus_token_free (token);
@@ -3949,10 +4074,10 @@ on_store_uninstall_clicked (GtkButton *button, CnWindow *self)
   gtk_message_dialog_format_secondary_text (
     GTK_MESSAGE_DIALOG (dialog),
     deployed
-      ? "Cyber Nexus removes only folders whose meta.ini reports this Nexus "
+      ? "NCPD removes only folders whose meta.ini reports this Nexus "
         "mod id, and removes the game files recorded in the deployment journal "
         "for those folders. Unmanaged game files are never touched."
-      : "Cyber Nexus removes only folders whose meta.ini reports this Nexus "
+      : "NCPD removes only folders whose meta.ini reports this Nexus "
         "mod id. Nothing outside the mod library is touched.");
   gtk_dialog_add_button (GTK_DIALOG (dialog), "Remove", GTK_RESPONSE_ACCEPT);
 
@@ -4071,7 +4196,7 @@ store_thumb_worker (GTask *task, gpointer source, gpointer task_data,
   StoreThumbRequest *request = task_data;
 #ifdef HAVE_LIBSOUP
   SoupSession *session = soup_session_new_with_options (
-    "user-agent", "cyber-nexus/" CN_VERSION " (Linux; GTK3)",
+    "user-agent", "ncpd/" CN_VERSION " (Linux; GTK3)",
     "timeout", 20,
     NULL);
   SoupMessage *message = soup_message_new ("GET", request->url);
@@ -4888,8 +5013,8 @@ build_store (CnWindow *self)
   GtkWidget *outer = make_page_box ();
   GtkWidget *title_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
 
-  gtk_box_pack_start (GTK_BOX (title_row), make_title ("Store"), FALSE, FALSE,
-                      0);
+  gtk_box_pack_start (GTK_BOX (title_row),
+                      make_title ("NEXUS STORE"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (title_row),
                       make_pill ("NEXUS STORE", "cn-pill-info"), FALSE, FALSE,
                       0);
@@ -5017,9 +5142,9 @@ build_store (CnWindow *self)
   gtk_box_pack_start (
     GTK_BOX (outer),
     make_subtitle ("Browse the Nexus catalogue page by page without leaving "
-                   "Cyber Nexus. Premium accounts install the main file in "
+                   "NCPD. Premium accounts install the main file in "
                    "one click; free accounts use Nexus's browser nxm:// "
-                   "handoff, and Cyber Nexus downloads and imports the archive "
+                   "handoff, and NCPD downloads and imports the archive "
                    "into Cyberpunk through a safe deployment journal. Mods "
                    "outside the curated pack are unsupported custom mods."),
     FALSE, FALSE, 0);
@@ -5597,7 +5722,8 @@ build_profiles (CnWindow *self)
   g_signal_connect (self->profiles_list, "row-activated",
                     G_CALLBACK (on_profile_activated), self);
 
-  gtk_box_pack_start (GTK_BOX (box), make_title ("Profiles"), FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box),
+                      make_title ("PLAYSTYLE PROFILES"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box),
                       make_subtitle ("Pick a playstyle. The selection is saved "
                                      "and restored on launch. If a deployment "
@@ -5617,7 +5743,7 @@ build_profiles (CnWindow *self)
   gtk_box_pack_start (GTK_BOX (box),
                       make_subtitle ("Linux support is explicit: these clients "
                                      "are Windows binaries and run through the "
-                                     "game's Proton prefix. Cyber Nexus never "
+                                     "game's Proton prefix. NCPD never "
                                      "downloads or redistributes them."),
                       FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box), self->providers_box, FALSE, FALSE, 0);
@@ -5754,7 +5880,7 @@ build_updates (CnWindow *self)
   GtkWidget *app_card = make_card ();
 
   self->lbl_app_update = gtk_label_new (
-    "Check the GitHub release channel for a newer Cyber Nexus build.");
+    "Check the GitHub release channel for a newer NCPD build.");
   gtk_label_set_xalign (GTK_LABEL (self->lbl_app_update), 0.0f);
   gtk_label_set_line_wrap (GTK_LABEL (self->lbl_app_update), TRUE);
   gtk_label_set_selectable (GTK_LABEL (self->lbl_app_update), TRUE);
@@ -5778,17 +5904,18 @@ build_updates (CnWindow *self)
                       FALSE, 0);
 
   gtk_box_pack_start (GTK_BOX (app_card),
-                      make_section_label ("CYBER NEXUS"), FALSE, FALSE, 0);
+                      make_section_label ("NCPD APPLICATION"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (app_card), self->lbl_app_update, FALSE, FALSE,
                       0);
   gtk_box_pack_start (GTK_BOX (app_card), app_actions, FALSE, FALSE, 0);
 
-  gtk_box_pack_start (GTK_BOX (box), make_title ("Updates"), FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box),
+                      make_title ("COMPATIBILITY SCAN"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box),
                       make_subtitle ("Compares the installed Steam build with "
                                      "the current public build, checks the "
                                      "curated pack and pinned Nexus files, and "
-                                     "looks for a newer Cyber Nexus release on "
+                                     "looks for a newer NCPD release on "
                                      "GitHub. Nothing is installed silently."),
                       FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box), card, FALSE, FALSE, 0);
@@ -5872,12 +5999,13 @@ build_downloads (CnWindow *self)
   gtk_box_pack_start (GTK_BOX (actions), self->btn_open_downloads, FALSE,
                       FALSE, 0);
 
-  gtk_box_pack_start (GTK_BOX (box), make_title ("Downloads"), FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box), make_title ("DOWNLOAD QUEUE"), FALSE,
+                      FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box),
                       make_subtitle ("Premium accounts install in one click "
                                      "from the Store. Free accounts use "
                                      "Nexus's browser nxm:// handoff: the "
-                                     "link opens Cyber Nexus, which downloads "
+                                     "link opens NCPD, which downloads "
                                      "the archive, installs it in the library "
                                      "and imports it into Cyberpunk through "
                                      "the safe deployment journal. Archives "
@@ -6119,7 +6247,7 @@ apply_settings_to_window (CnWindow *self)
     }
   else if (auto_update && !self->app_auto_checked &&
            !self->app_check_running && self->app_check_timeout == 0 &&
-           g_getenv ("CYBER_NEXUS_NO_UPDATE_CHECK") == NULL)
+           cn_env_override ("NO_UPDATE_CHECK") == NULL)
     {
       self->app_check_timeout = g_timeout_add_seconds (2, auto_app_check, self);
     }
@@ -6161,7 +6289,7 @@ on_save_settings_clicked (GtkButton *button, CnWindow *self)
     {
       show_message (self, GTK_MESSAGE_INFO, "Settings saved",
                     "Settings were written to "
-                    "~/.config/cyber-nexus/settings.ini and applied.");
+                    "~/.config/ncpd/settings.ini and applied.");
       cn_window_refresh_account (GTK_WIDGET (self));
       apply_settings_to_window (self);
     }
@@ -6221,7 +6349,7 @@ on_signin_clicked (GtkButton *button, CnWindow *self)
     {
       show_message (self, GTK_MESSAGE_INFO, "Complete sign-in in your browser",
                     "After approving access, Nexus redirects to an nxm:// "
-                    "link. Cyber Nexus picks it up and finishes sign-in.");
+                    "link. NCPD picks it up and finishes sign-in.");
     }
 
   g_free (url);
@@ -6331,7 +6459,7 @@ build_settings (CnWindow *self)
   } path_fields[] = {
     { "Mod library folder", "Leave blank for the Steam/XGD default",
       &self->entry_mods_dir },
-    { "Downloads folder", "Leave blank for ~/.local/share/cyber-nexus/downloads",
+    { "Downloads folder", "Leave blank for ~/.local/share/ncpd/downloads",
       &self->entry_downloads_dir },
     { "Amethyst folder", "Leave blank to auto-detect Amethyst",
       &self->entry_amethyst_dir },
@@ -6358,7 +6486,7 @@ build_settings (CnWindow *self)
   GtkWidget *library_hint = make_dim_label (
     "Supports ~ for your home folder. The Amethyst override may point to its "
     "per-game staging folder, staging root, or config directory. "
-    "CYBER_NEXUS_MODS_DIR still takes precedence over the library override.");
+    "NCPD_MODS_DIR still takes precedence over the library override.");
   gtk_label_set_line_wrap (GTK_LABEL (library_hint), TRUE);
   gtk_box_pack_start (GTK_BOX (library_card), library_grid, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (library_card), library_hint, FALSE, FALSE, 0);
@@ -6407,9 +6535,9 @@ build_settings (CnWindow *self)
   gtk_grid_set_row_spacing (GTK_GRID (grid), 10);
   gtk_grid_set_column_spacing (GTK_GRID (grid), 20);
 
-  gchar *config_dir = g_build_filename (g_get_user_config_dir (), "cyber-nexus",
+  gchar *config_dir = g_build_filename (g_get_user_config_dir (), "ncpd",
                                         NULL);
-  gchar *data_dir = g_build_filename (g_get_user_data_dir (), "cyber-nexus",
+  gchar *data_dir = g_build_filename (g_get_user_data_dir (), "ncpd",
                                       NULL);
   gchar *selection_path = cn_selection_default_path ();
   gchar *overlay_path = g_build_filename (data_dir, "local-pack.json", NULL);
@@ -6420,10 +6548,11 @@ build_settings (CnWindow *self)
   grid_add_pair (GTK_GRID (grid), 3, "Local overlay", overlay_path);
   grid_add_pair (GTK_GRID (grid), 4, "Log file",
                  cn_log_path () != NULL ? cn_log_path () : "(not initialised)");
-  grid_add_pair (GTK_GRID (grid), 5, "Theme", "Graphite (built in)");
+  grid_add_pair (GTK_GRID (grid), 5, "Theme", "NCPD Tactical (built in)");
   grid_add_pair (GTK_GRID (grid), 6, "Env overrides",
-                 "CYBER_NEXUS_MODS_DIR, CYBER_NEXUS_LOCAL_PREFIXES, "
-                 "CYBER_NEXUS_LOG_FILE");
+                 "NCPD_MODS_DIR, NCPD_LOCAL_PREFIXES, NCPD_LOG_FILE, "
+                 "NCPD_PACK_FILE, NCPD_SETTINGS_FILE, NCPD_STYLE_FILE, "
+                 "NCPD_ICON_FILE");
 
   g_free (config_dir);
   g_free (data_dir);
@@ -6449,7 +6578,8 @@ build_settings (CnWindow *self)
   settings_to_entries (self, settings);
   cn_settings_free (settings);
 
-  gtk_box_pack_start (GTK_BOX (box), make_title ("Settings"), FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box),
+                      make_title ("SYSTEM SETTINGS"), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (box),
                       make_subtitle ("Nexus account, curated pack source, "
                                      "GitHub update channel, library paths, "
@@ -6492,21 +6622,43 @@ static void
 ensure_selection (CnWindow *self)
 {
   gchar *path = cn_selection_default_path ();
+  gboolean imported = FALSE;
 
   if (self->selection == NULL)
     self->selection = cn_selection_load (path);
+
+  if (self->selection == NULL)
+    {
+      gchar *legacy = cn_selection_legacy_path ();
+
+      if (g_file_test (legacy, G_FILE_TEST_IS_REGULAR))
+        {
+          self->selection = cn_selection_load (legacy);
+
+          if (self->selection != NULL)
+            {
+              imported = TRUE;
+              g_info ("Imported legacy selection from %s", legacy);
+            }
+        }
+
+      g_free (legacy);
+    }
 
   if (self->selection == NULL && self->pack != NULL)
     {
       self->selection = cn_selection_for_playstyle (self->pack, "enhanced");
       save_selection (self);
     }
-
-  if (self->selection != NULL && self->pack != NULL &&
-      find_playstyle (self->pack, self->selection->playstyle_id) == NULL)
+  else if (self->selection != NULL && self->pack != NULL &&
+           find_playstyle (self->pack, self->selection->playstyle_id) == NULL)
     {
       g_clear_pointer (&self->selection, cn_selection_free);
       self->selection = cn_selection_for_playstyle (self->pack, "enhanced");
+      save_selection (self);
+    }
+  else if (imported && self->selection != NULL && self->pack != NULL)
+    {
       save_selection (self);
     }
 
@@ -6651,7 +6803,7 @@ refresh_data (CnWindow *self)
   update_playstyle_labels (self);
 
   CnSettings *mod_settings = cn_settings_load ();
-  const gchar *mods_env = g_getenv ("CYBER_NEXUS_MODS_DIR");
+  const gchar *mods_env = cn_env_override ("MODS_DIR");
   gchar *mods_override = mod_settings != NULL
                            ? expand_user_path (mod_settings->mods_dir) : NULL;
   gchar *amethyst_override = mod_settings != NULL
@@ -6663,7 +6815,8 @@ refresh_data (CnWindow *self)
   if (mods_env != NULL && *mods_env != '\0')
     {
       self->mods_dir = g_strdup (mods_env);
-      g_info ("Mods directory from CYBER_NEXUS_MODS_DIR: %s", mods_env);
+      g_info ("Mods directory from NCPD_MODS_DIR/CYBER_NEXUS_MODS_DIR: %s",
+              mods_env);
     }
   else if (mods_override != NULL)
     {
@@ -6693,7 +6846,7 @@ refresh_data (CnWindow *self)
       self->mods = NULL;
     }
 
-  const gchar *prefixes = g_getenv ("CYBER_NEXUS_LOCAL_PREFIXES");
+  const gchar *prefixes = cn_env_override ("LOCAL_PREFIXES");
   if (prefixes == NULL)
     prefixes = "Sky0_";
 
@@ -6788,9 +6941,16 @@ refresh_data (CnWindow *self)
   gtk_widget_set_sensitive (self->btn_deploy, can_act && self->pack != NULL);
   gtk_widget_set_sensitive (self->btn_verify, can_act && deployed);
   gtk_widget_set_sensitive (self->btn_undeploy, can_act && deployed);
+  if (self->btn_deploy_launch != NULL)
+    gtk_widget_set_sensitive (self->btn_deploy_launch,
+                              can_act && self->pack != NULL);
 
   update_play_state (self);
   populate_store (self);
+
+  self->scan_time = g_get_real_time ();
+  refresh_registry_view (self);
+  load_log_tail (self);
 
   g_free (journal);
 }
@@ -6831,6 +6991,9 @@ cn_window_dispose (GObject *object)
   g_clear_pointer (&self->store_sort_key, g_free);
   g_clear_pointer (&self->app_release_url, g_free);
   g_clear_pointer (&self->mods_dir, g_free);
+  g_clear_pointer (&self->registry_packages, g_ptr_array_unref);
+  g_clear_pointer (&self->registry_filter, g_free);
+  g_clear_pointer (&self->registry_selected_key, g_free);
   g_clear_pointer (&self->pack, cn_pack_free);
   g_clear_pointer (&self->selection, cn_selection_free);
 
@@ -6857,20 +7020,2200 @@ cn_window_class_init (CnWindowClass *klass)
   object_class->dispose = cn_window_dispose;
 }
 
-static GtkWidget *
-make_nav_row (const gchar *icon_name, const gchar *text, const gchar *page)
+/* ------------------------------------------------------------------------- */
+/* Package registry and case file                                            */
+/* ------------------------------------------------------------------------- */
+
+static void
+conflict_note_free (ConflictNote *note)
 {
-  GtkWidget *row = gtk_list_box_row_new ();
-  GtkWidget *hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
-  GtkWidget *image = gtk_image_new_from_icon_name (icon_name,
-                                                   GTK_ICON_SIZE_MENU);
+  if (note == NULL)
+    return;
+
+  g_free (note->target);
+  g_free (note->other_name);
+  g_free (note->other_version);
+  g_free (note);
+}
+
+static void
+registry_package_free (RegistryPackage *package)
+{
+  if (package == NULL)
+    return;
+
+  g_free (package->key);
+  g_free (package->name);
+  g_free (package->author);
+  g_free (package->version);
+  g_free (package->classification);
+  g_free (package->filter_id);
+  g_free (package->package_id);
+
+  if (package->conflict_notes != NULL)
+    g_ptr_array_unref (package->conflict_notes);
+
+  g_free (package);
+}
+
+static RegistryPackage *
+find_registry_package (CnWindow *self, const gchar *key)
+{
+  if (self->registry_packages == NULL || key == NULL)
+    return NULL;
+
+  for (guint i = 0; i < self->registry_packages->len; i++)
+    {
+      RegistryPackage *package = g_ptr_array_index (self->registry_packages, i);
+
+      if (g_strcmp0 (package->key, key) == 0)
+        return package;
+    }
+
+  return NULL;
+}
+
+static void
+package_add_conflict (RegistryPackage *package,
+                      const gchar *target,
+                      const gchar *other_name,
+                      const gchar *other_version,
+                      gboolean overwrite)
+{
+  if (package == NULL || target == NULL || *target == '\0')
+    return;
+
+  if (package->conflict_notes == NULL)
+    package->conflict_notes = g_ptr_array_new_with_free_func (
+      (GDestroyNotify) conflict_note_free);
+
+  for (guint i = 0; i < package->conflict_notes->len; i++)
+    {
+      ConflictNote *existing = g_ptr_array_index (package->conflict_notes, i);
+
+      if (g_strcmp0 (existing->target, target) == 0 &&
+          g_strcmp0 (existing->other_name, other_name) == 0 &&
+          existing->overwrite == overwrite)
+        return;
+    }
+
+  ConflictNote *note = g_new0 (ConflictNote, 1);
+  note->target = g_strdup (target);
+  note->other_name = g_strdup (other_name);
+  note->other_version = g_strdup (other_version);
+  note->overwrite = overwrite;
+  g_ptr_array_add (package->conflict_notes, note);
+}
+
+static gboolean
+path_is_within (const gchar *path, const gchar *root)
+{
+  if (path == NULL || root == NULL || *root == '\0')
+    return FALSE;
+
+  gchar *canon_path = g_canonicalize_filename (path, NULL);
+  gchar *canon_root = g_canonicalize_filename (root, NULL);
+  gsize length = strlen (canon_root);
+  gboolean within = strncmp (canon_path, canon_root, length) == 0 &&
+                    (canon_path[length] == '\0' || canon_path[length] == '/');
+  g_free (canon_path);
+  g_free (canon_root);
+  return within;
+}
+
+static const gchar *
+group_friendly_name (const gchar *group_id)
+{
+  if (g_strcmp0 (group_id, "core") == 0)
+    return "Core / Framework";
+  if (g_strcmp0 (group_id, "appearance") == 0)
+    return "Appearance";
+  if (g_strcmp0 (group_id, "stores") == 0)
+    return "Virtual Stores";
+  if (g_strcmp0 (group_id, "outfits") == 0)
+    return "Outfits";
+  if (g_strcmp0 (group_id, "multiplayer") == 0)
+    return "Multiplayer";
+  return NULL;
+}
+
+static gchar *
+classification_for_mod (CnWindow *self, CnPackMod *mod)
+{
+  const gchar *friendly = group_friendly_name (mod->group);
+
+  if (friendly != NULL)
+    return g_strdup (friendly);
+
+  CnPackGroup *group = cn_pack_find_group (self->pack, mod->group);
+
+  if (group != NULL && group->name != NULL && *group->name != '\0')
+    return g_strdup (group->name);
+
+  if (mod->role == CN_ROLE_CORE)
+    return g_strdup ("Core / Framework");
+
+  return g_strdup ("General");
+}
+
+static const gchar *
+group_chip_label (const gchar *group_id)
+{
+  const gchar *friendly = group_friendly_name (group_id);
+
+  if (g_strcmp0 (group_id, "core") == 0)
+    return "CORE / FRAMEWORKS";
+  if (g_strcmp0 (group_id, "appearance") == 0)
+    return "APPEARANCE";
+  if (g_strcmp0 (group_id, "stores") == 0)
+    return "VIRTUAL STORES";
+  if (g_strcmp0 (group_id, "outfits") == 0)
+    return "OUTFITS";
+  if (g_strcmp0 (group_id, "multiplayer") == 0)
+    return "MULTIPLAYER";
+
+  (void) friendly;
+  return NULL;
+}
+
+typedef struct
+{
+  gchar *relative;
+  gchar *source;
+  gint64 size;
+} JournalFile;
+
+static void
+journal_file_free (JournalFile *file)
+{
+  if (file == NULL)
+    return;
+
+  g_free (file->relative);
+  g_free (file->source);
+  g_free (file);
+}
+
+static GPtrArray *
+parse_journal_files (const gchar *path)
+{
+  GPtrArray *files = g_ptr_array_new_with_free_func (
+    (GDestroyNotify) journal_file_free);
+  JsonParser *parser = json_parser_new ();
+
+  if (!json_parser_load_from_file (parser, path, NULL))
+    {
+      g_object_unref (parser);
+      return files;
+    }
+
+  JsonNode *root = json_parser_get_root (parser);
+
+  if (root == NULL || !JSON_NODE_HOLDS_OBJECT (root))
+    {
+      g_object_unref (parser);
+      return files;
+    }
+
+  JsonNode *node = json_object_get_member (json_node_get_object (root),
+                                           "files");
+
+  if (node != NULL && JSON_NODE_HOLDS_ARRAY (node))
+    {
+      JsonArray *array = json_node_get_array (node);
+
+      for (guint i = 0; i < json_array_get_length (array); i++)
+        {
+          JsonObject *object = json_array_get_object_element (array, i);
+          JournalFile *file;
+
+          if (object == NULL)
+            continue;
+
+          file = g_new0 (JournalFile, 1);
+          JsonNode *member = json_object_get_member (object, "relative");
+          file->relative = member != NULL && JSON_NODE_HOLDS_VALUE (member)
+                             ? g_strdup (json_node_get_string (member))
+                             : g_strdup ("");
+          member = json_object_get_member (object, "source");
+          file->source = member != NULL && JSON_NODE_HOLDS_VALUE (member)
+                           ? g_strdup (json_node_get_string (member))
+                           : g_strdup ("");
+          member = json_object_get_member (object, "size");
+          file->size = member != NULL && JSON_NODE_HOLDS_VALUE (member)
+                         ? json_node_get_int (member) : 0;
+          g_ptr_array_add (files, file);
+        }
+    }
+
+  g_object_unref (parser);
+  return files;
+}
+
+typedef struct
+{
+  gchar *relative;
+  gchar *path;
+} RegistryFile;
+
+static void
+registry_file_free (RegistryFile *file)
+{
+  g_free (file->relative);
+  g_free (file->path);
+  g_free (file);
+}
+
+static void
+collect_registry_files (const gchar *root,
+                        const gchar *directory,
+                        GPtrArray *out)
+{
+  GDir *dir = g_dir_open (directory, 0, NULL);
+
+  if (dir == NULL)
+    return;
+
+  const gchar *name;
+
+  while ((name = g_dir_read_name (dir)) != NULL)
+    {
+      if (g_strcmp0 (name, ".git") == 0 ||
+          g_strcmp0 (name, ".svn") == 0 ||
+          g_strcmp0 (name, ".DS_Store") == 0 ||
+          g_strcmp0 (name, "thumbs.db") == 0 ||
+          g_strcmp0 (name, "meta.ini") == 0)
+        continue;
+
+      gchar *path = g_build_filename (directory, name, NULL);
+      GStatBuf st;
+
+      if (g_lstat (path, &st) != 0)
+        {
+          g_free (path);
+          continue;
+        }
+
+      if (S_ISDIR (st.st_mode))
+        {
+          collect_registry_files (root, path, out);
+        }
+      else if (S_ISREG (st.st_mode))
+        {
+          const gchar *relative = path + strlen (root);
+
+          while (*relative == '/')
+            relative++;
+
+          RegistryFile *file = g_new0 (RegistryFile, 1);
+          file->relative = g_strdup (relative);
+          file->path = g_strdup (path);
+          g_ptr_array_add (out, file);
+        }
+
+      g_free (path);
+    }
+
+  g_dir_close (dir);
+}
+
+typedef struct
+{
+  gchar *key;
+  gchar *path;
+  gchar *hash;
+} RegistryClaim;
+
+static void
+registry_claim_free (RegistryClaim *claim)
+{
+  if (claim == NULL)
+    return;
+
+  g_free (claim->key);
+  g_free (claim->path);
+  g_free (claim->hash);
+  g_free (claim);
+}
+
+static void
+rebuild_registry_model (CnWindow *self)
+{
+  if (self->registry_packages != NULL)
+    g_ptr_array_unref (self->registry_packages);
+
+  self->registry_packages = g_ptr_array_new_with_free_func (
+    (GDestroyNotify) registry_package_free);
+  self->scan_deployed = 0;
+  self->scan_inactive = 0;
+  self->scan_violations = 0;
+  self->scan_integrity = 100;
+
+  if (self->pack == NULL)
+    return;
+
+  GPtrArray *enabled = cn_deps_resolve_full (
+    self->pack,
+    self->selection != NULL ? self->selection->groups : NULL,
+    self->selection != NULL ? self->selection->enabled_mods : NULL,
+    self->selection != NULL ? self->selection->disabled_mods : NULL,
+    NULL, NULL);
+  GHashTable *enabled_set = g_hash_table_new (g_str_hash, g_str_equal);
+
+  if (enabled != NULL)
+    for (guint i = 0; i < enabled->len; i++)
+      g_hash_table_add (enabled_set, g_ptr_array_index (enabled, i));
+
+  for (guint i = 0; i < self->pack->mods->len; i++)
+    {
+      CnPackMod *mod = g_ptr_array_index (self->pack->mods, i);
+      RegistryPackage *package = g_new0 (RegistryPackage, 1);
+      CnMod *found = cn_install_find_folder (mod, self->mods);
+
+      package->key = g_strdup (mod->key);
+      package->name = g_strdup (mod->name != NULL ? mod->name : mod->key);
+      package->version = g_strdup (mod->version != NULL && *mod->version != '\0'
+                                     ? mod->version
+                                     : (found != NULL && found->version != NULL &&
+                                        *found->version != '\0'
+                                          ? found->version : "—"));
+      package->filter_id = g_strdup (mod->group != NULL && *mod->group != '\0'
+                                       ? mod->group : "general");
+      package->classification = classification_for_mod (self, mod);
+      package->pack_mod = mod;
+      package->disk_mod = found;
+      package->core = mod->role == CN_ROLE_CORE;
+      package->selected = g_hash_table_contains (enabled_set, mod->key);
+      package->installed = found != NULL;
+      package->author = g_strdup (found != NULL && found->author != NULL &&
+                                  *found->author != '\0'
+                                    ? found->author
+                                    : (g_strcmp0 (mod->source, "local") == 0
+                                         ? "Local overlay" : "NCPD"));
+      if (mod->nexus_mod_id > 0)
+        package->package_id = g_strdup_printf ("CP-MOD-%05" G_GINT64_FORMAT,
+                                               mod->nexus_mod_id);
+      else
+        package->package_id = g_strdup_printf ("CP-LOCAL-%s",
+                                               mod->key != NULL ? mod->key
+                                                                : "UNKNOWN");
+      package->conflict_notes = g_ptr_array_new_with_free_func (
+        (GDestroyNotify) conflict_note_free);
+      package->update_available =
+        found != NULL && mod->version != NULL && *mod->version != '\0' &&
+        found->version != NULL && *found->version != '\0' &&
+        g_strcmp0 (mod->version, found->version) != 0;
+
+      g_ptr_array_add (self->registry_packages, package);
+    }
+
+  /* Inspect the deployment journal: which packages own files and whether any
+   * deployed game file is missing or changed in size. */
+  const gchar *game_path = self->game != NULL ? self->game->game_path : NULL;
+  gboolean journal_exists = FALSE;
+  GPtrArray *journal = NULL;
+
+  if (game_path != NULL && *game_path != '\0')
+    {
+      gchar *journal_path = cn_deploy_journal_path (game_path);
+      journal_exists = journal_path != NULL &&
+                       g_file_test (journal_path, G_FILE_TEST_IS_REGULAR);
+
+      if (journal_exists)
+        journal = parse_journal_files (journal_path);
+
+      g_free (journal_path);
+    }
+
+  if (journal != NULL)
+    {
+      for (guint i = 0; i < journal->len; i++)
+        {
+          JournalFile *entry = g_ptr_array_index (journal, i);
+          RegistryPackage *owner = NULL;
+
+          for (guint p = 0; p < self->registry_packages->len; p++)
+            {
+              RegistryPackage *package = g_ptr_array_index (self->registry_packages,
+                                                             p);
+
+              if (package->disk_mod != NULL && package->disk_mod->path != NULL &&
+                  path_is_within (entry->source, package->disk_mod->path))
+                {
+                  owner = package;
+                  package->journal_files++;
+                  break;
+                }
+            }
+
+          if (owner == NULL || game_path == NULL || entry->relative == NULL)
+            continue;
+
+          gchar *target = g_build_filename (game_path, entry->relative, NULL);
+          GStatBuf st;
+
+          if (g_stat (target, &st) != 0)
+            {
+              gchar *detail = g_strdup_printf (
+                "Deployed file missing: %s", entry->relative);
+              package_add_conflict (owner, detail, NULL, NULL, FALSE);
+              g_free (detail);
+            }
+          else if (entry->size > 0 && st.st_size != entry->size)
+            {
+              gchar *detail = g_strdup_printf (
+                "Deployed file modified: %s", entry->relative);
+              package_add_conflict (owner, detail, NULL, NULL, FALSE);
+              g_free (detail);
+            }
+
+          g_free (target);
+        }
+
+      g_ptr_array_unref (journal);
+    }
+
+  for (guint i = 0; i < self->registry_packages->len; i++)
+    {
+      RegistryPackage *package = g_ptr_array_index (self->registry_packages, i);
+      package->deployed = journal_exists && package->journal_files > 0;
+    }
+
+  /* File-level conflicts between enabled packages on disk. */
+  GHashTable *claims = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
+                                               (GDestroyNotify) registry_claim_free);
+
+  for (guint i = 0; i < self->registry_packages->len; i++)
+    {
+      RegistryPackage *package = g_ptr_array_index (self->registry_packages, i);
+
+      if (!package->selected || !package->installed ||
+          package->disk_mod == NULL || package->disk_mod->path == NULL)
+        continue;
+
+      GPtrArray *files = g_ptr_array_new_with_free_func (
+        (GDestroyNotify) registry_file_free);
+      collect_registry_files (package->disk_mod->path, package->disk_mod->path,
+                              files);
+
+      for (guint f = 0; f < files->len; f++)
+        {
+          RegistryFile *file = g_ptr_array_index (files, f);
+          RegistryClaim *claim = g_hash_table_lookup (claims, file->relative);
+
+          if (claim == NULL)
+            {
+              RegistryClaim *fresh = g_new0 (RegistryClaim, 1);
+              fresh->key = g_strdup (package->key);
+              fresh->path = g_strdup (file->path);
+              fresh->hash = cn_sha256_file (file->path);
+              g_hash_table_insert (claims, g_strdup (file->relative), fresh);
+            }
+          else if (g_strcmp0 (claim->key, package->key) != 0)
+            {
+              gchar *hash = cn_sha256_file (file->path);
+
+              if (g_strcmp0 (hash, claim->hash) != 0)
+                {
+                  RegistryPackage *other = find_registry_package (self,
+                                                                  claim->key);
+
+                  if (other != NULL)
+                    {
+                      package_add_conflict (package, file->relative,
+                                            other->name, other->version, TRUE);
+                      package_add_conflict (other, file->relative,
+                                            package->name, package->version,
+                                            TRUE);
+                    }
+                }
+
+              g_free (hash);
+            }
+        }
+
+      g_ptr_array_unref (files);
+    }
+
+  g_hash_table_destroy (claims);
+
+  /* Declared incompatibilities from the manifest. */
+  for (guint i = 0; i < self->registry_packages->len; i++)
+    {
+      RegistryPackage *package = g_ptr_array_index (self->registry_packages, i);
+
+      if (!package->selected || package->pack_mod == NULL ||
+          package->pack_mod->conflicts == NULL)
+        continue;
+
+      for (guint c = 0; c < package->pack_mod->conflicts->len; c++)
+        {
+          const gchar *other_key = g_ptr_array_index (package->pack_mod->conflicts,
+                                                      c);
+
+          if (!g_hash_table_contains (enabled_set, other_key))
+            continue;
+
+          RegistryPackage *other = find_registry_package (self, other_key);
+
+          if (other == NULL || other == package || !other->selected)
+            continue;
+
+          gchar *forward = g_strdup_printf ("Declared conflict with %s",
+                                            other->name);
+          gchar *reverse = g_strdup_printf ("Declared conflict with %s",
+                                            package->name);
+          package_add_conflict (package, forward, NULL, NULL, FALSE);
+          package_add_conflict (other, reverse, NULL, NULL, FALSE);
+          g_free (forward);
+          g_free (reverse);
+        }
+    }
+
+  guint missing_enabled = 0;
+
+  for (guint i = 0; i < self->registry_packages->len; i++)
+    {
+      RegistryPackage *package = g_ptr_array_index (self->registry_packages, i);
+
+      package->violation = package->conflict_notes != NULL &&
+                           package->conflict_notes->len > 0;
+
+      if (package->violation)
+        self->scan_violations++;
+
+      if (package->deployed)
+        self->scan_deployed++;
+
+      if (!package->selected || !package->installed)
+        {
+          self->scan_inactive++;
+
+          if (package->selected && !package->installed)
+            missing_enabled++;
+        }
+    }
+
+  gint integrity = 100 - (gint) (self->scan_violations * 8) -
+                   (gint) (missing_enabled * 4);
+
+  if (integrity < 0)
+    integrity = 0;
+
+  self->scan_integrity = (guint) integrity;
+
+  g_hash_table_destroy (enabled_set);
+
+  if (enabled != NULL)
+    g_ptr_array_unref (enabled);
+}
+
+static const gchar *
+registry_status_label (RegistryPackage *package, const gchar **pill_class)
+{
+  if (package->violation)
+    {
+      *pill_class = "cn-pill-bad";
+      return "VIOLATION DETECTED";
+    }
+
+  if (!package->selected || !package->installed)
+    {
+      *pill_class = "cn-pill-muted";
+      return "INACTIVE";
+    }
+
+  if (package->deployed)
+    {
+      *pill_class = "cn-pill-ok";
+      return "DEPLOYED";
+    }
+
+  *pill_class = "cn-pill-info";
+  return "READY";
+}
+
+static gchar *
+registry_scan_clock (CnWindow *self)
+{
+  if (self->scan_time <= 0)
+    return g_strdup ("--:--:--");
+
+  GDateTime *dt = g_date_time_new_from_unix_local (self->scan_time /
+                                                   G_USEC_PER_SEC);
+  gchar *text = g_date_time_format (dt, "%H:%M:%S");
+  g_date_time_unref (dt);
+  return text;
+}
+
+static void
+update_case_footer (CnWindow *self)
+{
+  if (self->lbl_case_footer == NULL)
+    return;
+
+  gchar *clock = registry_scan_clock (self);
+  gchar *text = g_strdup_printf (
+    "SYSTEM INTEGRITY: %u%% · CONFLICTS: %u · SCAN TIME: %s",
+    self->scan_integrity, self->scan_violations, clock);
+  gtk_label_set_text (GTK_LABEL (self->lbl_case_footer), text);
+  g_free (text);
+  g_free (clock);
+}
+
+static void
+update_core_modules_label (CnWindow *self)
+{
+  if (self->lbl_core_modules == NULL)
+    return;
+
+  static const struct
+  {
+    const gchar *label;
+    const gchar *key;
+    const gchar *needle;
+  } modules[] = {
+    { "CET", "cyber-engine-tweaks", "cyber engine tweaks" },
+    { "REDSCRIPT", "redscript", "redscript" },
+    { "ARCHIVEXL", "archivexl", "archivexl" },
+  };
+  GString *text = g_string_new (NULL);
+
+  for (guint i = 0; i < G_N_ELEMENTS (modules); i++)
+    {
+      RegistryPackage *found = NULL;
+
+      for (guint p = 0; self->registry_packages != NULL &&
+                        p < self->registry_packages->len; p++)
+        {
+          RegistryPackage *package = g_ptr_array_index (self->registry_packages,
+                                                         p);
+          gchar *folded = package->name != NULL
+                            ? g_utf8_casefold (package->name, -1) : NULL;
+          gboolean name_match = folded != NULL &&
+                                strstr (folded, modules[i].needle) != NULL;
+
+          if (g_strcmp0 (package->key, modules[i].key) == 0 || name_match)
+            {
+              found = package;
+              g_free (folded);
+              break;
+            }
+
+          g_free (folded);
+        }
+
+      if (i > 0)
+        g_string_append (text, " · ");
+
+      if (found != NULL)
+        g_string_append_printf (text, "%s v%s (%s)", modules[i].label,
+                                found->version != NULL ? found->version : "?",
+                                found->installed ? "OK" : "MISSING");
+      else
+        g_string_append_printf (text, "%s (NOT IN PACK)", modules[i].label);
+    }
+
+  gtk_label_set_text (GTK_LABEL (self->lbl_core_modules), text->str);
+  g_string_free (text, TRUE);
+}
+
+static void
+update_tactical_status (CnWindow *self)
+{
+  if (self->lbl_chip_target != NULL)
+    {
+      gchar *text = NULL;
+
+      if (self->game != NULL && self->game->game_path != NULL)
+        {
+          const gchar *build = self->game->build_id != NULL &&
+                               *self->game->build_id != '\0'
+                                 ? self->game->build_id : "unknown";
+          const gchar *platform =
+            strstr (self->game->game_path, "steamapps") != NULL
+              ? "Steam" : "Local";
+          text = g_strdup_printf ("TARGET: Cyberpunk 2077 (v%s · %s)",
+                                  build, platform);
+        }
+      else
+        {
+          text = g_strdup ("TARGET: Cyberpunk 2077 (NOT DETECTED)");
+        }
+
+      gtk_label_set_text (GTK_LABEL (self->lbl_chip_target), text);
+      g_free (text);
+    }
+
+  gchar *count = g_strdup_printf ("PACKAGES: %u DEPLOYED", self->scan_deployed);
+  if (self->lbl_chip_packages != NULL)
+    gtk_label_set_text (GTK_LABEL (self->lbl_chip_packages), count);
+  g_free (count);
+
+  count = g_strdup_printf ("INACTIVE: %u", self->scan_inactive);
+  if (self->lbl_chip_inactive != NULL)
+    gtk_label_set_text (GTK_LABEL (self->lbl_chip_inactive), count);
+  g_free (count);
+
+  count = g_strdup_printf ("VIOLATIONS: %u DETECTED", self->scan_violations);
+  if (self->lbl_chip_violations != NULL)
+    {
+      gtk_label_set_text (GTK_LABEL (self->lbl_chip_violations), count);
+      GtkStyleContext *context = gtk_widget_get_style_context (
+        self->lbl_chip_violations);
+      gtk_style_context_remove_class (context, "cn-chip-bad");
+      gtk_style_context_remove_class (context, "cn-chip-muted");
+      gtk_style_context_add_class (context, self->scan_violations > 0
+                                                ? "cn-chip-bad"
+                                                : "cn-chip-muted");
+    }
+  g_free (count);
+
+  if (self->lbl_nav_compat != NULL)
+    {
+      gchar *nav = g_strdup_printf ("COMPATIBILITY SCAN [%u]",
+                                    self->scan_violations);
+      gtk_label_set_text (GTK_LABEL (self->lbl_nav_compat), nav);
+      g_free (nav);
+    }
+
+  update_core_modules_label (self);
+  update_case_footer (self);
+}
+
+static void
+on_case_schematic_draw (GtkWidget *widget, cairo_t *cr, CnWindow *self)
+{
+  (void) self;
+  gint width = gtk_widget_get_allocated_width (widget);
+  gint height = gtk_widget_get_allocated_height (widget);
+
+  if (width <= 0 || height <= 0)
+    return;
+
+  /* Blueprint background and grid. */
+  cairo_set_source_rgb (cr, 0.040, 0.072, 0.105);
+  cairo_rectangle (cr, 0, 0, width, height);
+  cairo_fill (cr);
+
+  cairo_set_line_width (cr, 0.6);
+  cairo_set_source_rgba (cr, 0.25, 0.48, 0.64, 0.14);
+
+  for (gint x = 8; x < width; x += 16)
+    {
+      cairo_move_to (cr, x + 0.5, 0);
+      cairo_line_to (cr, x + 0.5, height);
+    }
+
+  for (gint y = 8; y < height; y += 16)
+    {
+      cairo_move_to (cr, 0, y + 0.5);
+      cairo_line_to (cr, width, y + 0.5);
+    }
+
+  cairo_stroke (cr);
+
+  cairo_set_line_width (cr, 0.8);
+  cairo_set_source_rgba (cr, 0.31, 0.60, 0.78, 0.22);
+  for (gint x = 24; x < width; x += 64)
+    {
+      cairo_move_to (cr, x + 0.5, 0);
+      cairo_line_to (cr, x + 0.5, height);
+    }
+  for (gint y = 24; y < height; y += 64)
+    {
+      cairo_move_to (cr, 0, y + 0.5);
+      cairo_line_to (cr, width, y + 0.5);
+    }
+  cairo_stroke (cr);
+
+  /* Frame + corner brackets. */
+  cairo_set_source_rgba (cr, 0.25, 0.48, 0.64, 0.45);
+  cairo_set_line_width (cr, 1.0);
+  cairo_rectangle (cr, 1.5, 1.5, width - 3, height - 3);
+  cairo_stroke (cr);
+  cairo_set_source_rgb (cr, 0.42, 0.76, 0.92);
+  cairo_set_line_width (cr, 1.4);
+  const gdouble m = 7.5, l = 9.0;
+  cairo_move_to (cr, m, m + l); cairo_line_to (cr, m, m);
+  cairo_line_to (cr, m + l, m);
+  cairo_move_to (cr, width - m - l, m); cairo_line_to (cr, width - m, m);
+  cairo_line_to (cr, width - m, m + l);
+  cairo_move_to (cr, m, height - m - l); cairo_line_to (cr, m, height - m);
+  cairo_line_to (cr, m + l, height - m);
+  cairo_move_to (cr, width - m - l, height - m);
+  cairo_line_to (cr, width - m, height - m);
+  cairo_line_to (cr, width - m, height - m - l);
+  cairo_stroke (cr);
+
+  /* Wireframe vehicle schematic. */
+  gdouble scale = MIN ((width - 30.0) / 220.0, (height - 30.0) / 100.0);
+
+  if (scale <= 0.1)
+    scale = 0.5;
+
+  gdouble ox = (width - 220.0 * scale) / 2.0;
+  gdouble oy = (height - 100.0 * scale) / 2.0 + 2.0;
+
+#define SX(v) (ox + (v) * scale)
+#define SY(v) (oy + (v) * scale)
+
+  cairo_save (cr);
+  cairo_set_line_cap (cr, CAIRO_LINE_CAP_ROUND);
+  cairo_set_line_join (cr, CAIRO_LINE_JOIN_ROUND);
+
+  /* Ground line. */
+  cairo_set_source_rgba (cr, 0.31, 0.60, 0.78, 0.45);
+  cairo_set_line_width (cr, 1.0);
+  cairo_move_to (cr, SX (12), SY (88));
+  cairo_line_to (cr, SX (210), SY (88));
+  cairo_stroke (cr);
+
+  /* Body silhouette. */
+  cairo_set_source_rgb (cr, 0.52, 0.82, 0.96);
+  cairo_set_line_width (cr, 1.7 * scale + 0.5);
+  cairo_move_to (cr, SX (16), SY (78));
+  cairo_curve_to (cr, SX (22), SY (66), SX (38), SY (58), SX (58), SY (55));
+  cairo_line_to (cr, SX (82), SY (36));
+  cairo_curve_to (cr, SX (96), SY (31), SX (120), SY (30), SX (138), SY (34));
+  cairo_line_to (cr, SX (162), SY (52));
+  cairo_curve_to (cr, SX (182), SY (55), SX (202), SY (62), SX (208), SY (76));
+  cairo_line_to (cr, SX (204), SY (84));
+  cairo_line_to (cr, SX (22), SY (84));
+  cairo_close_path (cr);
+  cairo_stroke (cr);
+
+  /* Window / canopy line. */
+  cairo_set_source_rgba (cr, 0.38, 0.72, 0.90, 0.85);
+  cairo_set_line_width (cr, 1.0);
+  cairo_move_to (cr, SX (76), SY (52));
+  cairo_line_to (cr, SX (92), SY (38));
+  cairo_curve_to (cr, SX (108), SY (34), SX (124), SY (34), SX (136), SY (38));
+  cairo_line_to (cr, SX (152), SY (52));
+  cairo_stroke (cr);
+  cairo_move_to (cr, SX (116), SY (52));
+  cairo_line_to (cr, SX (116), SY (35));
+  cairo_stroke (cr);
+
+  /* Body detail lines. */
+  cairo_set_source_rgba (cr, 0.31, 0.60, 0.78, 0.72);
+  cairo_set_line_width (cr, 0.9);
+  cairo_move_to (cr, SX (24), SY (72));
+  cairo_line_to (cr, SX (198), SY (72));
+  cairo_stroke (cr);
+  cairo_move_to (cr, SX (58), SY (55));
+  cairo_line_to (cr, SX (64), SY (84));
+  cairo_move_to (cr, SX (162), SY (52));
+  cairo_line_to (cr, SX (158), SY (84));
+  cairo_stroke (cr);
+  cairo_move_to (cr, SX (24), SY (78));
+  cairo_line_to (cr, SX (38), SY (78));
+  cairo_move_to (cr, SX (190), SY (78));
+  cairo_line_to (cr, SX (204), SY (78));
+  cairo_stroke (cr);
+
+  /* Wheels. */
+  const gdouble wheels[] = { 54.0, 172.0 };
+  for (guint w = 0; w < G_N_ELEMENTS (wheels); w++)
+    {
+      gdouble cx = SX (wheels[w]);
+      gdouble cy = SY (82);
+      gdouble radius = 15.0 * scale;
+      cairo_set_source_rgb (cr, 0.56, 0.84, 0.97);
+      cairo_set_line_width (cr, 1.5);
+      cairo_arc (cr, cx, cy, radius, 0, 2 * G_PI);
+      cairo_stroke (cr);
+      cairo_set_source_rgba (cr, 0.31, 0.60, 0.78, 0.8);
+      cairo_set_line_width (cr, 0.9);
+      cairo_arc (cr, cx, cy, radius * 0.55, 0, 2 * G_PI);
+      cairo_stroke (cr);
+      for (gint spoke = 0; spoke < 6; spoke++)
+        {
+          gdouble angle = spoke * G_PI / 3.0;
+          cairo_move_to (cr, cx, cy);
+          cairo_line_to (cr, cx + cos (angle) * radius * 0.55,
+                         cy + sin (angle) * radius * 0.55);
+        }
+      cairo_stroke (cr);
+    }
+
+  /* Dimension lines. */
+  cairo_set_source_rgba (cr, 0.31, 0.60, 0.78, 0.55);
+  cairo_set_line_width (cr, 0.7);
+  cairo_move_to (cr, SX (16), SY (93));
+  cairo_line_to (cr, SX (208), SY (93));
+  cairo_move_to (cr, SX (16), SY (90));
+  cairo_line_to (cr, SX (16), SY (96));
+  cairo_move_to (cr, SX (208), SY (90));
+  cairo_line_to (cr, SX (208), SY (96));
+  cairo_stroke (cr);
+
+  cairo_restore (cr);
+
+#undef SX
+#undef SY
+
+  /* Tiny schematic annotations. */
+  cairo_select_font_face (cr, "DejaVu Sans Mono", CAIRO_FONT_SLANT_NORMAL,
+                          CAIRO_FONT_WEIGHT_NORMAL);
+  cairo_set_font_size (cr, 7.0);
+  cairo_set_source_rgba (cr, 0.42, 0.72, 0.88, 0.78);
+  cairo_move_to (cr, 10, height - 8);
+  cairo_show_text (cr, "NCPD // TECHNICAL SCHEMATIC");
+  cairo_move_to (cr, width - 95, height - 8);
+  cairo_show_text (cr, "SCALE 1:24 // REV 04");
+}
+
+static void
+update_case_file (CnWindow *self)
+{
+  RegistryPackage *package = find_registry_package (
+    self, self->registry_selected_key);
+
+  if (package == NULL)
+    {
+      if (self->lbl_case_name != NULL)
+        gtk_label_set_text (GTK_LABEL (self->lbl_case_name),
+                            "No package selected");
+      if (self->lbl_case_meta != NULL)
+        gtk_label_set_text (GTK_LABEL (self->lbl_case_meta),
+                            "Select a package from the registry to inspect its "
+                            "compatibility report.");
+      if (self->lbl_case_conflict_title != NULL)
+        gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_title),
+                            "AWAITING SELECTION");
+      if (self->lbl_case_conflict_desc != NULL)
+        gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_desc),
+                            "Compatibility and deployment diagnostics appear "
+                            "here.");
+      if (self->lbl_case_conflict_files != NULL)
+        gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_files), "");
+      if (self->case_report_card != NULL)
+        {
+          GtkStyleContext *context = gtk_widget_get_style_context (
+            self->case_report_card);
+          gtk_style_context_remove_class (context, "cn-violation-card");
+          gtk_style_context_remove_class (context, "cn-case-ok-card");
+          gtk_style_context_add_class (context, "cn-case-neutral-card");
+        }
+      if (self->btn_case_resolve != NULL)
+        gtk_widget_set_sensitive (self->btn_case_resolve, FALSE);
+      if (self->btn_case_load_order != NULL)
+        gtk_widget_set_sensitive (self->btn_case_load_order, FALSE);
+      if (self->btn_case_open_dir != NULL)
+        gtk_widget_set_sensitive (self->btn_case_open_dir, FALSE);
+      if (self->case_schematic != NULL)
+        gtk_widget_queue_draw (self->case_schematic);
+      update_case_footer (self);
+      return;
+    }
+
+  gtk_label_set_text (GTK_LABEL (self->lbl_case_name), package->name);
+  gchar *meta = g_strdup_printf ("Author: %s · Package ID: %s",
+                                 package->author != NULL ? package->author
+                                                         : "Unknown",
+                                 package->package_id != NULL
+                                   ? package->package_id : "—");
+  gtk_label_set_text (GTK_LABEL (self->lbl_case_meta), meta);
+  g_free (meta);
+
+  GtkStyleContext *card_context = gtk_widget_get_style_context (
+    self->case_report_card);
+  gtk_style_context_remove_class (card_context, "cn-violation-card");
+  gtk_style_context_remove_class (card_context, "cn-case-ok-card");
+  gtk_style_context_remove_class (card_context, "cn-case-neutral-card");
+
+  if (package->violation)
+    {
+      gtk_style_context_add_class (card_context, "cn-violation-card");
+
+      ConflictNote *first_overwrite = NULL;
+
+      for (guint i = 0; i < package->conflict_notes->len; i++)
+        {
+          ConflictNote *note = g_ptr_array_index (package->conflict_notes, i);
+
+          if (note->overwrite)
+            {
+              first_overwrite = note;
+              break;
+            }
+        }
+
+      if (first_overwrite != NULL)
+        {
+          gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_title),
+                              "⚠ FILE OVERWRITE VIOLATION");
+          gchar *desc = g_strdup_printf (
+            "Target file '%s' modified by multiple packages:",
+            first_overwrite->target);
+          gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_desc), desc);
+          g_free (desc);
+
+          GString *bullets = g_string_new (NULL);
+          g_string_append_printf (bullets, "• %s (v%s)\n", package->name,
+                                  package->version != NULL
+                                    ? package->version : "?");
+          for (guint i = 0; i < package->conflict_notes->len; i++)
+            {
+              ConflictNote *note = g_ptr_array_index (package->conflict_notes,
+                                                      i);
+
+              if (note->overwrite)
+                g_string_append_printf (bullets, "• %s (v%s)\n",
+                                        note->other_name != NULL
+                                          ? note->other_name : "Unknown",
+                                        note->other_version != NULL
+                                          ? note->other_version : "?");
+              else
+                g_string_append_printf (bullets, "• %s\n", note->target);
+            }
+          gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_files),
+                              bullets->str);
+          g_string_free (bullets, TRUE);
+        }
+      else
+        {
+          gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_title),
+                              "⚠ COMPATIBILITY VIOLATION");
+          gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_desc),
+                              "The deployment journal or manifest reports "
+                              "problems for this package:");
+
+          GString *bullets = g_string_new (NULL);
+          for (guint i = 0; i < package->conflict_notes->len; i++)
+            {
+              ConflictNote *note = g_ptr_array_index (package->conflict_notes,
+                                                      i);
+              g_string_append_printf (bullets, "• %s\n", note->target);
+            }
+          gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_files),
+                              bullets->str);
+          g_string_free (bullets, TRUE);
+        }
+    }
+  else
+    {
+      gtk_style_context_add_class (card_context, "cn-case-ok-card");
+      gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_title),
+                          "✓ COMPATIBILITY VERIFIED");
+
+      const gchar *desc;
+
+      if (!package->installed)
+        desc = "The package folder is not present in the scanned library or "
+               "game directories. Install it before deploying.";
+      else if (package->update_available)
+        desc = "No file or deployment violations detected. The on-disk "
+               "version differs from the curated pack version.";
+      else if (package->deployed)
+        desc = "No file conflicts or deployment violations detected. "
+               "Journalled files match the recorded deployment.";
+      else
+        desc = "No file conflicts detected. The package is selected but not "
+               "currently present in the deployment journal.";
+
+      gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_desc), desc);
+      gtk_label_set_text (GTK_LABEL (self->lbl_case_conflict_files), "");
+    }
+
+  gtk_widget_set_sensitive (self->btn_case_resolve, TRUE);
+  gtk_widget_set_sensitive (self->btn_case_load_order,
+                            package->pack_mod != NULL);
+  gtk_widget_set_sensitive (
+    self->btn_case_open_dir,
+    package->disk_mod != NULL && package->disk_mod->path != NULL &&
+    g_file_test (package->disk_mod->path, G_FILE_TEST_IS_DIR));
+
+  if (self->btn_case_resolve != NULL)
+    gtk_button_set_label (GTK_BUTTON (self->btn_case_resolve),
+                          package->violation
+                            ? "[ RESOLVE VIOLATION ]"
+                            : "[ RUN COMPATIBILITY SCAN ]");
+  if (self->btn_case_load_order != NULL)
+    gtk_button_set_label (GTK_BUTTON (self->btn_case_load_order),
+                          "[ MANAGE LOAD ORDER SEQUENCE ]");
+  if (self->btn_case_open_dir != NULL)
+    gtk_button_set_label (GTK_BUTTON (self->btn_case_open_dir),
+                          "[ OPEN DIRECTORY IN FILE EXPLORER ]");
+
+  if (self->case_schematic != NULL)
+    gtk_widget_queue_draw (self->case_schematic);
+
+  update_case_footer (self);
+}
+
+typedef struct
+{
+  CnWindow *self;
+  gchar *key;
+  gboolean enable;
+} RegistryToggleRequest;
+
+static gboolean
+registry_toggle_idle (gpointer data)
+{
+  RegistryToggleRequest *request = data;
+  apply_mod_toggle (request->self, request->key, request->enable);
+  g_object_unref (request->self);
+  g_free (request->key);
+  g_free (request);
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean
+on_registry_switch_state_set (GtkSwitch *widget,
+                              gboolean state,
+                              CnWindow *self)
+{
+  (void) widget;
+  const gchar *key = g_object_get_data (G_OBJECT (widget), "pkg-key");
+
+  if (key == NULL || *key == '\0')
+    return TRUE;
+
+  RegistryToggleRequest *request = g_new0 (RegistryToggleRequest, 1);
+  request->self = g_object_ref (self);
+  request->key = g_strdup (key);
+  request->enable = state;
+  g_idle_add (registry_toggle_idle, request);
+  return TRUE;
+}
+
+static void
+open_directory_in_file_manager (CnWindow *self,
+                                const gchar *directory,
+                                const gchar *description)
+{
+  if (directory == NULL || *directory == '\0')
+    {
+      show_message (self, GTK_MESSAGE_WARNING, "No directory available",
+                    "Select a package with a folder on disk first.");
+      return;
+    }
+
+  GError *error = NULL;
+  gchar *uri = g_filename_to_uri (directory, NULL, &error);
+
+  if (uri != NULL && g_app_info_launch_default_for_uri (uri, NULL, &error))
+    {
+      g_info ("UI action: open %s directory %s", description, directory);
+      g_free (uri);
+      return;
+    }
+
+  show_message (self, GTK_MESSAGE_WARNING, "Cannot open the directory",
+                error != NULL ? error->message : directory);
+  g_clear_error (&error);
+  g_free (uri);
+}
+
+static void
+on_registry_action_clicked (GtkButton *button, CnWindow *self)
+{
+  const gchar *key = g_object_get_data (G_OBJECT (button), "pkg-key");
+  RegistryPackage *package = find_registry_package (self, key);
+
+  if (package == NULL)
+    return;
+
+  if (!package->installed)
+    {
+      if (package->pack_mod != NULL && package->pack_mod->nexus_mod_id > 0 &&
+          package->pack_mod->file_id > 0)
+        {
+          g_info ("UI action: install package %s from Nexus", package->key);
+          start_nxm_install (self, package->pack_mod->nexus_mod_id,
+                             package->pack_mod->file_id, NULL, 0);
+        }
+      else
+        {
+          g_info ("UI action: install requested for missing package %s",
+                  package->key);
+          show_message (self, GTK_MESSAGE_INFO, "Package folder missing",
+                        "No folder matches this pack entry and no pinned "
+                        "Nexus file is available. Install the mod archive from "
+                        "the Quarantine / Conflicts page.");
+        }
+      return;
+    }
+
+  if (package->disk_mod == NULL || package->disk_mod->path == NULL)
+    return;
+
+  gboolean owned = self->mods_dir != NULL &&
+                   path_is_within (package->disk_mod->path, self->mods_dir);
+
+  if (!owned)
+    {
+      g_info ("UI action: uninstall refused for unmanaged source %s",
+              package->disk_mod->path);
+      show_message (self, GTK_MESSAGE_WARNING,
+                    "Managed outside the NCPD library",
+                    "This folder was discovered in the game or Amethyst "
+                    "directories. Remove or disable it from its source "
+                    "manager to avoid damaging game files.");
+      return;
+    }
+
+  g_info ("UI action: uninstall package %s", package->key);
+  GtkWidget *dialog = gtk_message_dialog_new (
+    GTK_WINDOW (self), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+    GTK_MESSAGE_QUESTION, GTK_BUTTONS_YES_NO,
+    "Uninstall “%s”?", package->name);
+  gtk_message_dialog_format_secondary_text (
+    GTK_MESSAGE_DIALOG (dialog),
+    "The mod folder will be removed from %s. If it is deployed, its "
+    "journalled game files are removed first.",
+    package->disk_mod->path);
+  gint response = gtk_dialog_run (GTK_DIALOG (dialog));
+  gtk_widget_destroy (dialog);
+
+  if (response != GTK_RESPONSE_YES)
+    {
+      g_info ("Uninstall package %s: cancelled by user", package->key);
+      return;
+    }
+
+  GError *error = NULL;
+
+  if (self->game != NULL && self->game->game_path != NULL)
+    {
+      gchar *journal = cn_deploy_journal_path (self->game->game_path);
+
+      if (journal != NULL && g_file_test (journal, G_FILE_TEST_IS_REGULAR))
+        cn_deployment_remove_source (self->game->game_path,
+                                     package->disk_mod->path, &error);
+      g_clear_error (&error);
+      g_free (journal);
+    }
+
+  if (!cn_remove_tree (package->disk_mod->path))
+    {
+      show_message (self, GTK_MESSAGE_ERROR, "Uninstall failed",
+                    "Some files in the package folder could not be removed.");
+      return;
+    }
+
+  g_info ("Uninstalled package %s from %s", package->key,
+          package->disk_mod->path);
+  refresh_data (self);
+}
+
+static void
+on_registry_row_selected (GtkListBox *list, GtkListBoxRow *row, CnWindow *self)
+{
+  (void) list;
+
+  if (self->registry_populating)
+    return;
+
+  const gchar *key = row != NULL
+                       ? g_object_get_data (G_OBJECT (row), "pkg-key") : NULL;
+
+  if (key == NULL || g_strcmp0 (key, self->registry_selected_key) == 0)
+    return;
+
+  g_info ("UI action: select package %s", key);
+  g_free (self->registry_selected_key);
+  self->registry_selected_key = g_strdup (key);
+  update_case_file (self);
+}
+
+static void
+on_registry_search_changed (GtkSearchEntry *entry, CnWindow *self)
+{
+  (void) entry;
+  g_info ("UI action: registry filter changed to \"%s\"",
+          gtk_entry_get_text (GTK_ENTRY (self->registry_search)));
+  registry_apply_filters (self);
+}
+
+static void
+on_registry_chip_clicked (GtkButton *button, CnWindow *self)
+{
+  const gchar *filter = g_object_get_data (G_OBJECT (button), "filter-id");
+
+  if (filter == NULL)
+    return;
+
+  g_info ("UI action: registry chip %s", filter);
+  g_free (self->registry_filter);
+  self->registry_filter = g_strdup (filter);
+  rebuild_registry_chips (self);
+  registry_apply_filters (self);
+}
+
+static void
+on_case_resolve_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+  RegistryPackage *package = find_registry_package (
+    self, self->registry_selected_key);
+
+  if (package == NULL)
+    return;
+
+  g_info ("UI action: resolve violation for %s", package->key);
+
+  if (package->violation && package->pack_mod != NULL && !package->core)
+    {
+      GtkWidget *dialog = gtk_message_dialog_new (
+        GTK_WINDOW (self), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+        GTK_MESSAGE_QUESTION, GTK_BUTTONS_YES_NO,
+        "Resolve violation for “%s”?", package->name);
+      gtk_message_dialog_format_secondary_text (
+        GTK_MESSAGE_DIALOG (dialog),
+        "Disabling this package removes it from the next deployment and "
+        "clears its file-overwrite conflict. You can re-enable it at any "
+        "time in Load Order // Sequence.");
+      gint response = gtk_dialog_run (GTK_DIALOG (dialog));
+      gtk_widget_destroy (dialog);
+
+      if (response == GTK_RESPONSE_YES)
+        apply_mod_toggle (self, package->key, FALSE);
+
+      return;
+    }
+
+  gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "updates");
+}
+
+static void
+on_case_load_order_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+  g_info ("UI action: open load order sequence from case file");
+  gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "mods");
+}
+
+static void
+on_case_open_dir_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+  RegistryPackage *package = find_registry_package (
+    self, self->registry_selected_key);
+
+  if (package != NULL && package->disk_mod != NULL &&
+      package->disk_mod->path != NULL &&
+      g_file_test (package->disk_mod->path, G_FILE_TEST_IS_DIR))
+    {
+      open_directory_in_file_manager (self, package->disk_mod->path,
+                                      "package");
+      return;
+    }
+
+  if (package != NULL && self->mods_dir != NULL)
+    {
+      g_info ("UI action: package %s has no folder; opening mods library",
+              package->key);
+      open_directory_in_file_manager (self, self->mods_dir, "mods library");
+      return;
+    }
+
+  show_message (self, GTK_MESSAGE_WARNING, "No directory available",
+                "The selected package has no folder on disk.");
+}
+
+static GtkWidget *
+make_table_column_label (const gchar *text, gint width)
+{
   GtkWidget *label = gtk_label_new (text);
 
   gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
-  gtk_box_pack_start (GTK_BOX (hbox), image, FALSE, FALSE, 0);
+  gtk_style_context_add_class (gtk_widget_get_style_context (label),
+                               "cn-table-head");
+
+  if (width > 0)
+    gtk_widget_set_size_request (label, width, -1);
+  else
+    gtk_widget_set_hexpand (label, TRUE);
+
+  return label;
+}
+
+static GtkWidget *
+build_registry_row (CnWindow *self, RegistryPackage *package)
+{
+  GtkWidget *row = gtk_list_box_row_new ();
+  GtkWidget *outer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  GtkWidget *name_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 2);
+  GtkWidget *name = gtk_label_new (package->name);
+  const gchar *pill_style = NULL;
+  const gchar *status = registry_status_label (package, &pill_style);
+
+  gtk_style_context_add_class (gtk_widget_get_style_context (row),
+                               "cn-registry-row");
+
+  if (package->violation)
+    gtk_style_context_add_class (gtk_widget_get_style_context (row),
+                                 "cn-registry-conflict");
+  else if (package->core)
+    gtk_style_context_add_class (gtk_widget_get_style_context (row),
+                                 "cn-registry-core");
+
+  g_object_set_data_full (G_OBJECT (row), "pkg-key",
+                          g_strdup (package->key), g_free);
+
+  gtk_label_set_xalign (GTK_LABEL (name), 0.0f);
+  gtk_label_set_ellipsize (GTK_LABEL (name), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars (GTK_LABEL (name), 38);
+  gtk_style_context_add_class (gtk_widget_get_style_context (name),
+                               "cn-registry-name");
+  gtk_box_pack_start (GTK_BOX (name_box), name, FALSE, FALSE, 0);
+
+  gchar *subline = NULL;
+  const gchar *subline_class = "cn-registry-ok-line";
+
+  if (package->violation && package->conflict_notes->len > 0)
+    {
+      ConflictNote *note = g_ptr_array_index (package->conflict_notes, 0);
+
+      if (note->overwrite)
+        subline = g_strdup_printf ("⚠ Conflicting file: %s", note->target);
+      else
+        subline = g_strdup_printf ("⚠ %s", note->target);
+
+      subline_class = "cn-registry-conflict-line";
+    }
+  else if (package->update_available)
+    {
+      subline = g_strdup ("↻ UPDATE AVAILABLE");
+      subline_class = "cn-registry-update-line";
+    }
+  else if (!package->installed && package->selected)
+    {
+      subline = g_strdup ("⚠ Folder missing on disk");
+      subline_class = "cn-registry-update-line";
+    }
+  else if (package->deployed)
+    {
+      subline = g_strdup ("✓ OK");
+      subline_class = "cn-registry-ok-line";
+    }
+  else if (!package->selected)
+    {
+      subline = g_strdup ("Disabled in load order");
+      subline_class = "cn-registry-dim-line";
+    }
+
+  if (subline != NULL)
+    {
+      GtkWidget *sub = gtk_label_new (subline);
+      gtk_label_set_xalign (GTK_LABEL (sub), 0.0f);
+      gtk_label_set_ellipsize (GTK_LABEL (sub), PANGO_ELLIPSIZE_END);
+      gtk_label_set_max_width_chars (GTK_LABEL (sub), 44);
+      gtk_style_context_add_class (gtk_widget_get_style_context (sub),
+                                   subline_class);
+      gtk_box_pack_start (GTK_BOX (name_box), sub, FALSE, FALSE, 0);
+      g_free (subline);
+    }
+
+  gtk_widget_set_hexpand (name_box, TRUE);
+  gtk_widget_set_valign (name_box, GTK_ALIGN_CENTER);
+
+  GtkWidget *version = gtk_label_new (package->version != NULL
+                                        ? package->version : "—");
+  gtk_label_set_xalign (GTK_LABEL (version), 0.0f);
+  gtk_label_set_ellipsize (GTK_LABEL (version), PANGO_ELLIPSIZE_END);
+  gtk_widget_set_size_request (version, 58, -1);
+  gtk_widget_set_valign (version, GTK_ALIGN_CENTER);
+  gtk_style_context_add_class (gtk_widget_get_style_context (version),
+                               "cn-mono");
+
+  GtkWidget *classification = gtk_label_new (package->classification);
+  gtk_label_set_xalign (GTK_LABEL (classification), 0.0f);
+  gtk_label_set_ellipsize (GTK_LABEL (classification), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars (GTK_LABEL (classification), 16);
+  gtk_widget_set_size_request (classification, 104, -1);
+  gtk_widget_set_valign (classification, GTK_ALIGN_CENTER);
+  gtk_style_context_add_class (gtk_widget_get_style_context (classification),
+                               "cn-registry-class");
+
+  GtkWidget *status_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+  GtkWidget *pill = make_pill (status, pill_style);
+  gtk_widget_set_valign (pill, GTK_ALIGN_CENTER);
+  gtk_widget_set_size_request (status_box, 124, -1);
+  gtk_box_pack_start (GTK_BOX (status_box), pill, FALSE, FALSE, 0);
+
+  GtkWidget *actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_widget_set_size_request (actions, 150, -1);
+  gtk_widget_set_valign (actions, GTK_ALIGN_CENTER);
+  gboolean has_nexus = package->pack_mod != NULL &&
+                       package->pack_mod->nexus_mod_id > 0 &&
+                       package->pack_mod->file_id > 0;
+  GtkWidget *action = gtk_button_new_with_label (
+    package->installed ? "UNINSTALL" : (has_nexus ? "INSTALL" : "MISSING"));
+  gtk_style_context_add_class (gtk_widget_get_style_context (action),
+                               "cn-row-button");
+  g_object_set_data_full (G_OBJECT (action), "pkg-key",
+                          g_strdup (package->key), g_free);
+  g_signal_connect (action, "clicked",
+                    G_CALLBACK (on_registry_action_clicked), self);
+  gtk_box_pack_start (GTK_BOX (actions), action, FALSE, FALSE, 0);
+
+  GtkWidget *state_label = gtk_label_new (
+    package->deployed ? "DEPLOYED"
+                      : (package->selected ? "READY" : "OFFLINE"));
+  gtk_style_context_add_class (gtk_widget_get_style_context (state_label),
+                               "cn-registry-action-state");
+  gtk_box_pack_start (GTK_BOX (actions), state_label, FALSE, FALSE, 0);
+
+  GtkWidget *sw = gtk_switch_new ();
+  gtk_switch_set_active (GTK_SWITCH (sw), package->selected);
+  gtk_widget_set_valign (sw, GTK_ALIGN_CENTER);
+  gtk_widget_set_sensitive (sw, package->pack_mod != NULL && !package->core);
+  gtk_widget_set_tooltip_text (sw,
+                               package->core
+                                 ? "Required core framework (always enabled)"
+                                 : "Enable or disable this package in the "
+                                   "current selection");
+  g_object_set_data_full (G_OBJECT (sw), "pkg-key",
+                          g_strdup (package->key), g_free);
+  g_signal_connect (sw, "state-set",
+                    G_CALLBACK (on_registry_switch_state_set), self);
+  gtk_box_pack_start (GTK_BOX (actions), sw, FALSE, FALSE, 0);
+
+  gtk_box_pack_start (GTK_BOX (outer), name_box, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (outer), version, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (outer), classification, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (outer), status_box, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (outer), actions, FALSE, FALSE, 0);
+  gtk_container_add (GTK_CONTAINER (row), outer);
+
+  return row;
+}
+
+static gboolean
+package_matches_search (RegistryPackage *package, const gchar *folded_query)
+{
+  if (folded_query == NULL || *folded_query == '\0')
+    return TRUE;
+
+  const gchar *fields[8] = {
+    package->name, package->version, package->classification,
+    package->package_id, package->author, package->key,
+    package->filter_id, NULL
+  };
+
+  for (guint i = 0; fields[i] != NULL; i++)
+    {
+      if (fields[i] == NULL)
+        continue;
+
+      gchar *folded = g_utf8_casefold (fields[i], -1);
+      gboolean match = strstr (folded, folded_query) != NULL;
+      g_free (folded);
+
+      if (match)
+        return TRUE;
+    }
+
+  if (package->conflict_notes != NULL)
+    for (guint i = 0; i < package->conflict_notes->len; i++)
+      {
+        ConflictNote *note = g_ptr_array_index (package->conflict_notes, i);
+        gchar *folded = note->target != NULL
+                          ? g_utf8_casefold (note->target, -1) : NULL;
+        gboolean match = folded != NULL &&
+                         strstr (folded, folded_query) != NULL;
+        g_free (folded);
+
+        if (match)
+          return TRUE;
+      }
+
+  return FALSE;
+}
+
+static void
+registry_apply_filters (CnWindow *self)
+{
+  if (self->registry_list == NULL)
+    return;
+
+  self->registry_populating = TRUE;
+  GList *children = gtk_container_get_children (GTK_CONTAINER (self->registry_list));
+
+  for (GList *item = children; item != NULL; item = item->next)
+    gtk_widget_destroy (GTK_WIDGET (item->data));
+
+  g_list_free (children);
+
+  const gchar *query = self->registry_search != NULL
+                         ? gtk_entry_get_text (GTK_ENTRY (self->registry_search))
+                         : "";
+  gchar *folded_query = g_utf8_casefold (query != NULL ? query : "", -1);
+  const gchar *filter = self->registry_filter != NULL
+                          ? self->registry_filter : "all";
+  GtkListBoxRow *selected_row = NULL;
+  GtkListBoxRow *first_row = NULL;
+  gboolean selected_visible = FALSE;
+
+  for (guint i = 0; self->registry_packages != NULL &&
+                    i < self->registry_packages->len; i++)
+    {
+      RegistryPackage *package = g_ptr_array_index (self->registry_packages, i);
+
+      if (g_strcmp0 (filter, "all") != 0 &&
+          !(g_strcmp0 (filter, "violations") == 0 && package->violation) &&
+          !(g_strcmp0 (filter, "violations") != 0 &&
+            g_strcmp0 (filter, package->filter_id) == 0))
+        continue;
+
+      if (!package_matches_search (package, folded_query))
+        continue;
+
+      GtkWidget *row = build_registry_row (self, package);
+      gtk_container_add (GTK_CONTAINER (self->registry_list), row);
+      gtk_widget_show_all (row);
+
+      if (first_row == NULL)
+        first_row = GTK_LIST_BOX_ROW (row);
+
+      if (self->registry_selected_key != NULL &&
+          g_strcmp0 (package->key, self->registry_selected_key) == 0)
+        {
+          selected_row = GTK_LIST_BOX_ROW (row);
+          selected_visible = TRUE;
+        }
+    }
+
+  g_free (folded_query);
+
+  if (!selected_visible)
+    {
+      GtkListBoxRow *chosen = first_row != NULL ? first_row : selected_row;
+
+      if (chosen != NULL)
+        {
+          const gchar *key = g_object_get_data (G_OBJECT (chosen), "pkg-key");
+          g_free (self->registry_selected_key);
+          self->registry_selected_key = g_strdup (key);
+          selected_row = chosen;
+        }
+    }
+
+  if (selected_row != NULL)
+    gtk_list_box_select_row (GTK_LIST_BOX (self->registry_list), selected_row);
+  else
+    gtk_list_box_unselect_all (GTK_LIST_BOX (self->registry_list));
+
+  self->registry_populating = FALSE;
+  update_case_file (self);
+}
+
+static void
+rebuild_registry_chips (CnWindow *self)
+{
+  if (self->registry_chips_box == NULL)
+    return;
+
+  GList *children = gtk_container_get_children (
+    GTK_CONTAINER (self->registry_chips_box));
+
+  for (GList *item = children; item != NULL; item = item->next)
+    gtk_widget_destroy (GTK_WIDGET (item->data));
+
+  g_list_free (children);
+
+  if (self->registry_filter == NULL)
+    self->registry_filter = g_strdup ("all");
+
+  GHashTable *counts = g_hash_table_new (g_str_hash, g_str_equal);
+  guint all = self->registry_packages != NULL ? self->registry_packages->len : 0;
+  guint violations = 0;
+
+  for (guint i = 0; self->registry_packages != NULL &&
+                    i < self->registry_packages->len; i++)
+    {
+      RegistryPackage *package = g_ptr_array_index (self->registry_packages, i);
+
+      if (package->violation)
+        violations++;
+
+      gpointer current = g_hash_table_lookup (counts, package->filter_id);
+      guint value = GPOINTER_TO_UINT (current);
+      g_hash_table_insert (counts, package->filter_id,
+                           GUINT_TO_POINTER (value + 1));
+    }
+
+  /* Build the ordered filter list: ALL, pack groups, VIOLATIONS. */
+  GString *labels = g_string_new (NULL);
+  const gchar *ids[64];
+  gchar *label_texts[64];
+  guint count = 0;
+
+  ids[count] = "all";
+  label_texts[count] = g_strdup_printf ("ALL (%u)", all);
+  count++;
+
+  if (self->pack != NULL)
+    {
+      for (guint g = 0; g < self->pack->groups->len && count < 62; g++)
+        {
+          CnPackGroup *group = g_ptr_array_index (self->pack->groups, g);
+          guint group_count = GPOINTER_TO_UINT (
+            g_hash_table_lookup (counts, group->id));
+
+          if (group_count == 0)
+            continue;
+
+          const gchar *chip_label = group_chip_label (group->id);
+          gchar *upper = chip_label != NULL ? g_strdup (chip_label)
+                                            : g_utf8_strup (group->name != NULL
+                                                              ? group->name
+                                                              : group->id,
+                                                            -1);
+          ids[count] = group->id;
+          label_texts[count] = g_strdup_printf ("%s (%u)", upper, group_count);
+          g_free (upper);
+          count++;
+        }
+    }
+
+  ids[count] = "violations";
+  label_texts[count] = g_strdup_printf ("VIOLATIONS (%u)", violations);
+  count++;
+
+  for (guint i = 0; i < count; i++)
+    {
+      GtkWidget *chip = gtk_button_new_with_label (label_texts[i]);
+      GtkStyleContext *context = gtk_widget_get_style_context (chip);
+      gtk_style_context_add_class (context, "cn-filter-chip");
+
+      if (g_strcmp0 (ids[i], "violations") == 0)
+        gtk_style_context_add_class (context, "cn-filter-chip-violation");
+      if (g_strcmp0 (self->registry_filter, ids[i]) == 0)
+        gtk_style_context_add_class (context, "cn-filter-chip-active");
+
+      g_object_set_data_full (G_OBJECT (chip), "filter-id", g_strdup (ids[i]),
+                              g_free);
+      g_signal_connect (chip, "clicked",
+                        G_CALLBACK (on_registry_chip_clicked), self);
+      gtk_box_pack_start (GTK_BOX (self->registry_chips_box), chip, FALSE,
+                          FALSE, 0);
+      gtk_widget_show_all (chip);
+      g_free (label_texts[i]);
+    }
+
+  g_string_free (labels, TRUE);
+  g_hash_table_destroy (counts);
+}
+
+static GtkWidget *
+build_registry_page (CnWindow *self)
+{
+  self->registry_filter = g_strdup ("all");
+
+  GtkWidget *layout = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
+  gtk_style_context_add_class (gtk_widget_get_style_context (layout),
+                               "cn-registry-layout");
+
+  /* --- centre: package registry ---------------------------------------- */
+  GtkWidget *center = gtk_box_new (GTK_ORIENTATION_VERTICAL, 10);
+  gtk_style_context_add_class (gtk_widget_get_style_context (center),
+                               "cn-panel");
+  gtk_style_context_add_class (gtk_widget_get_style_context (center),
+                               "cn-registry-panel");
+  gtk_widget_set_hexpand (center, TRUE);
+
+  gtk_box_pack_start (GTK_BOX (center), make_title ("PACKAGE REGISTRY"),
+                      FALSE, FALSE, 0);
+
+  self->registry_search = gtk_search_entry_new ();
+  gtk_entry_set_placeholder_text (GTK_ENTRY (self->registry_search),
+                                  "Filter deployed packages, tags, hashes...");
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->registry_search), "cn-registry-search");
+  g_signal_connect (self->registry_search, "search-changed",
+                    G_CALLBACK (on_registry_search_changed), self);
+  gtk_box_pack_start (GTK_BOX (center), self->registry_search, FALSE, FALSE, 0);
+
+  GtkWidget *chips_scroll = gtk_scrolled_window_new (NULL, NULL);
+  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (chips_scroll),
+                                  GTK_POLICY_AUTOMATIC, GTK_POLICY_NEVER);
+  gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (chips_scroll),
+                                             FALSE);
+  gtk_widget_set_size_request (chips_scroll, -1, 30);
+  gtk_style_context_add_class (gtk_widget_get_style_context (chips_scroll),
+                               "cn-chip-scroll");
+  self->registry_chips_box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+  gtk_container_add (GTK_CONTAINER (chips_scroll), self->registry_chips_box);
+  gtk_box_pack_start (GTK_BOX (center), chips_scroll, FALSE, FALSE, 0);
+
+  /* Table header. */
+  GtkWidget *table = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_style_context_add_class (gtk_widget_get_style_context (table),
+                               "cn-registry-table");
+  GtkWidget *header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_style_context_add_class (gtk_widget_get_style_context (header),
+                               "cn-table-header");
+  GtkWidget *head_name = make_table_column_label ("PACKAGE NAME", 0);
+  GtkWidget *head_version = make_table_column_label ("VERSION", 58);
+  GtkWidget *head_class = make_table_column_label ("CLASSIFICATION", 104);
+  GtkWidget *head_status = make_table_column_label ("STATUS", 124);
+  GtkWidget *head_actions = make_table_column_label ("ACTIONS", 150);
+  gtk_box_pack_start (GTK_BOX (header), head_name, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (header), head_version, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (header), head_class, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (header), head_status, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (header), head_actions, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (table), header, FALSE, FALSE, 0);
+
+  self->registry_list = gtk_list_box_new ();
+  gtk_list_box_set_selection_mode (GTK_LIST_BOX (self->registry_list),
+                                   GTK_SELECTION_SINGLE);
+  gtk_style_context_add_class (gtk_widget_get_style_context (self->registry_list),
+                               "cn-registry-list");
+  g_signal_connect (self->registry_list, "row-selected",
+                    G_CALLBACK (on_registry_row_selected), self);
+  self->registry_empty_label = gtk_label_new (
+    "NO PACKAGES MATCH THE CURRENT TACTICAL FILTER");
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->registry_empty_label),
+    "cn-registry-empty");
+  gtk_widget_show (self->registry_empty_label);
+  gtk_list_box_set_placeholder (GTK_LIST_BOX (self->registry_list),
+                                self->registry_empty_label);
+
+  GtkWidget *scroll = gtk_scrolled_window_new (NULL, NULL);
+  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll),
+                                  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_style_context_add_class (gtk_widget_get_style_context (scroll),
+                               "cn-registry-scroll");
+  gtk_widget_set_vexpand (scroll, TRUE);
+  gtk_container_add (GTK_CONTAINER (scroll), self->registry_list);
+  gtk_box_pack_start (GTK_BOX (table), scroll, TRUE, TRUE, 0);
+
+  gtk_box_pack_start (GTK_BOX (center), table, TRUE, TRUE, 0);
+
+  /* --- right: case file ------------------------------------------------ */
+  GtkWidget *right = gtk_box_new (GTK_ORIENTATION_VERTICAL, 10);
+  gtk_style_context_add_class (gtk_widget_get_style_context (right),
+                               "cn-panel");
+  gtk_style_context_add_class (gtk_widget_get_style_context (right),
+                               "cn-case-panel");
+  gtk_widget_set_size_request (right, 286, -1);
+
+  GtkWidget *case_header = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  GtkWidget *case_icon = gtk_image_new_from_icon_name (
+    "dialog-warning-symbolic", GTK_ICON_SIZE_MENU);
+  GtkWidget *case_title = gtk_label_new ("CASE FILE // COMPATIBILITY REPORT");
+  gtk_label_set_xalign (GTK_LABEL (case_title), 0.0f);
+  gtk_style_context_add_class (gtk_widget_get_style_context (case_title),
+                               "cn-panel-title");
+  gtk_box_pack_start (GTK_BOX (case_header), case_icon, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (case_header), case_title, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (right), case_header, FALSE, FALSE, 0);
+
+  GtkWidget *case_file = gtk_box_new (GTK_ORIENTATION_VERTICAL, 8);
+  gtk_style_context_add_class (gtk_widget_get_style_context (case_file),
+                               "cn-case-file");
+
+  self->lbl_case_name = gtk_label_new ("No package selected");
+  gtk_label_set_xalign (GTK_LABEL (self->lbl_case_name), 0.0f);
+  gtk_label_set_line_wrap (GTK_LABEL (self->lbl_case_name), TRUE);
+  gtk_label_set_ellipsize (GTK_LABEL (self->lbl_case_name),
+                           PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars (GTK_LABEL (self->lbl_case_name), 30);
+  gtk_style_context_add_class (gtk_widget_get_style_context (self->lbl_case_name),
+                               "cn-case-name");
+
+  self->lbl_case_meta = gtk_label_new (
+    "Select a package from the registry to inspect its compatibility "
+    "report.");
+  gtk_label_set_xalign (GTK_LABEL (self->lbl_case_meta), 0.0f);
+  gtk_label_set_line_wrap (GTK_LABEL (self->lbl_case_meta), TRUE);
+  gtk_label_set_max_width_chars (GTK_LABEL (self->lbl_case_meta), 36);
+  gtk_style_context_add_class (gtk_widget_get_style_context (self->lbl_case_meta),
+                               "cn-case-meta");
+
+  self->case_schematic = gtk_drawing_area_new ();
+  gtk_widget_set_size_request (self->case_schematic, 248, 126);
+  gtk_style_context_add_class (gtk_widget_get_style_context (self->case_schematic),
+                               "cn-schematic");
+  g_signal_connect (self->case_schematic, "draw",
+                    G_CALLBACK (on_case_schematic_draw), self);
+
+  gtk_box_pack_start (GTK_BOX (case_file), self->lbl_case_name, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (case_file), self->lbl_case_meta, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (case_file), self->case_schematic, FALSE, FALSE, 0);
+
+  gtk_box_pack_start (GTK_BOX (right), case_file, FALSE, FALSE, 0);
+
+  self->case_report_card = gtk_box_new (GTK_ORIENTATION_VERTICAL, 4);
+  gtk_style_context_add_class (gtk_widget_get_style_context (self->case_report_card),
+                               "cn-case-neutral-card");
+
+  self->lbl_case_conflict_title = gtk_label_new ("AWAITING SELECTION");
+  gtk_label_set_xalign (GTK_LABEL (self->lbl_case_conflict_title), 0.0f);
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->lbl_case_conflict_title),
+    "cn-case-report-title");
+
+  self->lbl_case_conflict_desc = gtk_label_new (
+    "Compatibility and deployment diagnostics appear here.");
+  gtk_label_set_xalign (GTK_LABEL (self->lbl_case_conflict_desc), 0.0f);
+  gtk_label_set_line_wrap (GTK_LABEL (self->lbl_case_conflict_desc), TRUE);
+  gtk_label_set_max_width_chars (GTK_LABEL (self->lbl_case_conflict_desc), 38);
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->lbl_case_conflict_desc),
+    "cn-case-report-desc");
+
+  self->lbl_case_conflict_files = gtk_label_new ("");
+  gtk_label_set_xalign (GTK_LABEL (self->lbl_case_conflict_files), 0.0f);
+  gtk_label_set_line_wrap (GTK_LABEL (self->lbl_case_conflict_files), TRUE);
+  gtk_label_set_max_width_chars (GTK_LABEL (self->lbl_case_conflict_files), 40);
+  gtk_label_set_selectable (GTK_LABEL (self->lbl_case_conflict_files), TRUE);
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->lbl_case_conflict_files),
+    "cn-case-report-files");
+
+  gtk_box_pack_start (GTK_BOX (self->case_report_card),
+                      self->lbl_case_conflict_title, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (self->case_report_card),
+                      self->lbl_case_conflict_desc, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (self->case_report_card),
+                      self->lbl_case_conflict_files, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (right), self->case_report_card, FALSE, FALSE, 0);
+
+  GtkWidget *case_actions = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
+  gtk_style_context_add_class (gtk_widget_get_style_context (case_actions),
+                               "cn-case-actions");
+
+  self->btn_case_resolve = gtk_button_new_with_label ("[ RESOLVE VIOLATION ]");
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->btn_case_resolve),
+    "suggested-action");
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->btn_case_resolve), "cn-case-primary");
+  g_signal_connect (self->btn_case_resolve, "clicked",
+                    G_CALLBACK (on_case_resolve_clicked), self);
+
+  self->btn_case_load_order = gtk_button_new_with_label (
+    "[ MANAGE LOAD ORDER SEQUENCE ]");
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->btn_case_load_order), "cn-case-button");
+  g_signal_connect (self->btn_case_load_order, "clicked",
+                    G_CALLBACK (on_case_load_order_clicked), self);
+
+  self->btn_case_open_dir = gtk_button_new_with_label (
+    "[ OPEN DIRECTORY IN FILE EXPLORER ]");
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->btn_case_open_dir), "cn-case-button");
+  g_signal_connect (self->btn_case_open_dir, "clicked",
+                    G_CALLBACK (on_case_open_dir_clicked), self);
+
+  gtk_box_pack_start (GTK_BOX (case_actions), self->btn_case_resolve, FALSE,
+                      FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (case_actions), self->btn_case_load_order,
+                      FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (case_actions), self->btn_case_open_dir, FALSE,
+                      FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (right), case_actions, FALSE, FALSE, 0);
+
+  self->lbl_case_footer = gtk_label_new (
+    "SYSTEM INTEGRITY: 100% · CONFLICTS: 0 · SCAN TIME: --:--:--");
+  gtk_label_set_xalign (GTK_LABEL (self->lbl_case_footer), 0.0f);
+  gtk_label_set_line_wrap (GTK_LABEL (self->lbl_case_footer), TRUE);
+  gtk_label_set_max_width_chars (GTK_LABEL (self->lbl_case_footer), 40);
+  gtk_style_context_add_class (gtk_widget_get_style_context (self->lbl_case_footer),
+                               "cn-case-footer");
+  gtk_box_pack_end (GTK_BOX (right), self->lbl_case_footer, FALSE, FALSE, 0);
+
+  gtk_box_pack_start (GTK_BOX (layout), center, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (layout), right, FALSE, FALSE, 0);
+  return layout;
+}
+
+static void
+refresh_registry_view (CnWindow *self)
+{
+  rebuild_registry_model (self);
+  rebuild_registry_chips (self);
+  registry_apply_filters (self);
+  update_tactical_status (self);
+  update_case_file (self);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Precinct logs                                                             */
+/* ------------------------------------------------------------------------- */
+
+static void
+load_log_tail (CnWindow *self)
+{
+  if (self->log_text_view == NULL)
+    return;
+
+  const gchar *path = cn_log_path ();
+
+  if (self->lbl_log_path != NULL)
+    gtk_label_set_text (GTK_LABEL (self->lbl_log_path),
+                        path != NULL ? path : "(log not initialised)");
+
+  gchar *contents = NULL;
+  gsize length = 0;
+  GtkTextBuffer *buffer = gtk_text_view_get_buffer (
+    GTK_TEXT_VIEW (self->log_text_view));
+
+  if (path != NULL && g_file_get_contents (path, &contents, &length, NULL) &&
+      contents != NULL)
+    {
+      const gsize limit = 96 * 1024;
+      const gchar *start = contents;
+
+      if (length > limit)
+        {
+          start = contents + length - limit;
+          const gchar *newline = strchr (start, '\n');
+
+          if (newline != NULL)
+            start = newline + 1;
+        }
+
+      gchar *text = g_strdup (start);
+      g_free (contents);
+
+      if (!g_utf8_validate (text, -1, NULL))
+        {
+          gchar *valid = g_utf8_make_valid (text, -1);
+          g_free (text);
+          text = valid;
+        }
+
+      gtk_text_buffer_set_text (buffer, text, -1);
+      g_free (text);
+    }
+  else
+    {
+      gtk_text_buffer_set_text (
+        buffer, "No log file has been written yet.\n", -1);
+    }
+
+  GtkTextIter end;
+  gtk_text_buffer_get_end_iter (buffer, &end);
+  gtk_text_view_scroll_to_iter (GTK_TEXT_VIEW (self->log_text_view), &end,
+                                0.0, FALSE, 0.0, 0.0);
+}
+
+static void
+on_log_refresh_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+  g_info ("UI action: refresh precinct logs");
+  load_log_tail (self);
+}
+
+static void
+on_log_open_clicked (GtkButton *button, CnWindow *self)
+{
+  (void) button;
+  g_info ("UI action: open log file from precinct logs");
+  GError *error = NULL;
+
+  if (!cn_log_open_file (&error))
+    {
+      show_message (self, GTK_MESSAGE_WARNING, "Cannot open the log file",
+                    error != NULL ? error->message
+                                  : "No log file is available.");
+      g_clear_error (&error);
+    }
+}
+
+static GtkWidget *
+build_logs_page (CnWindow *self)
+{
+  GtkWidget *box = make_page_box ();
+
+  gtk_box_pack_start (GTK_BOX (box), make_title ("PRECINCT LOGS"), FALSE,
+                      FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box),
+                      make_subtitle ("Rotating action, deployment, store and "
+                                     "diagnostic log for NCPD. The newest "
+                                     "entries are shown below; the full file is "
+                                     "mirrored to stderr and kept under the "
+                                     "user state directory."),
+                      FALSE, FALSE, 0);
+
+  GtkWidget *toolbar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 8);
+  GtkWidget *refresh = gtk_button_new_with_label ("[ REFRESH LOG ]");
+  gtk_style_context_add_class (gtk_widget_get_style_context (refresh),
+                               "suggested-action");
+  g_signal_connect (refresh, "clicked", G_CALLBACK (on_log_refresh_clicked), self);
+  GtkWidget *open = gtk_button_new_with_label ("[ OPEN LOG FILE ]");
+  g_signal_connect (open, "clicked", G_CALLBACK (on_log_open_clicked), self);
+  self->lbl_log_path = gtk_label_new ("");
+  gtk_label_set_xalign (GTK_LABEL (self->lbl_log_path), 0.0f);
+  gtk_label_set_ellipsize (GTK_LABEL (self->lbl_log_path), PANGO_ELLIPSIZE_MIDDLE);
+  gtk_label_set_selectable (GTK_LABEL (self->lbl_log_path), TRUE);
+  gtk_widget_set_hexpand (self->lbl_log_path, TRUE);
+  gtk_style_context_add_class (gtk_widget_get_style_context (self->lbl_log_path),
+                               "cn-mono");
+  gtk_box_pack_start (GTK_BOX (toolbar), refresh, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (toolbar), open, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (toolbar), self->lbl_log_path, TRUE, TRUE, 0);
+
+  self->log_text_view = gtk_text_view_new ();
+  gtk_text_view_set_editable (GTK_TEXT_VIEW (self->log_text_view), FALSE);
+  gtk_text_view_set_cursor_visible (GTK_TEXT_VIEW (self->log_text_view), FALSE);
+  gtk_text_view_set_wrap_mode (GTK_TEXT_VIEW (self->log_text_view),
+                               GTK_WRAP_NONE);
+  gtk_style_context_add_class (gtk_widget_get_style_context (self->log_text_view),
+                               "cn-log-view");
+  gtk_widget_set_vexpand (self->log_text_view, TRUE);
+
+  GtkWidget *scroll = make_framed_scroll (self->log_text_view);
+  gtk_box_pack_start (GTK_BOX (box), toolbar, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (box), scroll, TRUE, TRUE, 0);
+  return box;
+}
+
+static GtkWidget *
+make_nav_header (const gchar *text)
+{
+  GtkWidget *row = gtk_list_box_row_new ();
+  GtkWidget *label = gtk_label_new (text);
+
+  gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
+  gtk_style_context_add_class (gtk_widget_get_style_context (label),
+                               "cn-nav-header");
+  gtk_list_box_row_set_selectable (GTK_LIST_BOX_ROW (row), FALSE);
+  gtk_list_box_row_set_activatable (GTK_LIST_BOX_ROW (row), FALSE);
+  gtk_container_add (GTK_CONTAINER (row), label);
+  return row;
+}
+
+static GtkWidget *
+make_nav_row (const gchar *icon_name,
+              const gchar *text,
+              const gchar *page,
+              GtkWidget **label_out)
+{
+  GtkWidget *row = gtk_list_box_row_new ();
+  GtkWidget *hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
+  GtkWidget *marker = gtk_label_new ("▸");
+  GtkWidget *label = gtk_label_new (text);
+
+  gtk_style_context_add_class (gtk_widget_get_style_context (row),
+                               "cn-nav-row");
+  gtk_style_context_add_class (gtk_widget_get_style_context (hbox),
+                               "cn-nav-row-content");
+  gtk_style_context_add_class (gtk_widget_get_style_context (marker),
+                               "cn-nav-marker");
+  gtk_label_set_xalign (GTK_LABEL (label), 0.0f);
+  gtk_style_context_add_class (gtk_widget_get_style_context (label),
+                               "cn-nav-label");
+  gtk_widget_set_tooltip_text (row, icon_name);
+
+  gtk_box_pack_start (GTK_BOX (hbox), marker, FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (hbox), label, TRUE, TRUE, 0);
   gtk_container_add (GTK_CONTAINER (row), hbox);
   g_object_set_data_full (G_OBJECT (row), "page-name", g_strdup (page), g_free);
+
+  if (label_out != NULL)
+    *label_out = label;
 
   return row;
 }
@@ -6921,6 +9264,9 @@ on_stack_visible_child_changed (GObject *object, GParamSpec *pspec,
   if (g_strcmp0 (page, "store") == 0 && !self->store_loaded &&
       !self->store_loading)
     start_store_search (self, "", "downloads", 0, FALSE);
+
+  if (g_strcmp0 (page, "logs") == 0)
+    load_log_tail (self);
 }
 
 static GtkWidget *
@@ -6929,82 +9275,99 @@ build_sidebar (CnWindow *self)
   GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
   gtk_style_context_add_class (gtk_widget_get_style_context (box),
                                "cn-sidebar");
-  gtk_widget_set_size_request (box, 244, -1);
-
-  GtkWidget *brand_row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 12);
-  gchar *logo_path = cn_theme_icon_path ();
-  GtkWidget *logo = NULL;
-
-  if (logo_path != NULL)
-    {
-      logo = gtk_image_new_from_file (logo_path);
-      gtk_image_set_pixel_size (GTK_IMAGE (logo), 40);
-      gtk_style_context_add_class (gtk_widget_get_style_context (logo),
-                                   "cn-brand-logo");
-    }
-  else
-    {
-      logo = gtk_image_new_from_icon_name ("applications-games-symbolic",
-                                           GTK_ICON_SIZE_DND);
-      gtk_style_context_add_class (gtk_widget_get_style_context (logo),
-                                   "cn-logo");
-    }
-
-  g_free (logo_path);
-
-  GtkWidget *brand_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 1);
-  GtkWidget *brand = gtk_label_new ("Cyber Nexus");
-  GtkWidget *brand_sub = gtk_label_new ("Cyberpunk 2077 · Linux");
-
-  gtk_label_set_xalign (GTK_LABEL (brand), 0.0f);
-  gtk_label_set_xalign (GTK_LABEL (brand_sub), 0.0f);
-  gtk_style_context_add_class (gtk_widget_get_style_context (brand),
-                               "cn-brand");
-  gtk_style_context_add_class (gtk_widget_get_style_context (brand_sub),
-                               "cn-brand-sub");
-  gtk_box_pack_start (GTK_BOX (brand_box), brand, FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (brand_box), brand_sub, FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (brand_row), logo, FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (brand_row), brand_box, TRUE, TRUE, 0);
-  gtk_widget_set_margin_start (brand_row, 18);
-  gtk_widget_set_margin_end (brand_row, 18);
-  gtk_widget_set_margin_top (brand_row, 20);
-  gtk_widget_set_margin_bottom (brand_row, 16);
-  gtk_box_pack_start (GTK_BOX (box), brand_row, FALSE, FALSE, 0);
+  gtk_widget_set_size_request (box, 218, -1);
 
   self->sidebar_list = gtk_list_box_new ();
   gtk_list_box_set_selection_mode (GTK_LIST_BOX (self->sidebar_list),
                                    GTK_SELECTION_SINGLE);
+  gtk_style_context_add_class (gtk_widget_get_style_context (self->sidebar_list),
+                               "cn-nav-list");
   g_signal_connect (self->sidebar_list, "row-activated",
                     G_CALLBACK (on_nav_activated), self);
 
   const struct
   {
-    const gchar *icon;
-    const gchar *label;
+    const gchar *text;
     const gchar *page;
-  } nav[] = {
-    { "go-home-symbolic", "Dashboard", "dashboard" },
-    { "applications-games-symbolic", "Mods", "mods" },
-    { "system-software-install-symbolic", "Store", "store" },
-    { "folder-symbolic", "Files", "files" },
-    { "software-update-available-symbolic", "Updates", "updates" },
-    { "system-users-symbolic", "Profiles", "profiles" },
-    { "folder-download-symbolic", "Downloads", "downloads" },
-    { "emblem-system-symbolic", "Settings", "settings" },
+    const gchar *icon;
+    gboolean is_compat;
+  } primary_nav[] = {
+    { "PACKAGE REGISTRY", "registry", "view-list-symbolic", FALSE },
+    { "LOAD ORDER // SEQUENCE", "mods", "view-sort-ascending-symbolic", FALSE },
+    { "COMPATIBILITY SCAN [0]", "updates", "dialog-warning-symbolic", TRUE },
+    { "QUARANTINE / CONFLICTS", "files", "user-trash-symbolic", FALSE },
+    { "PRECINCT LOGS", "logs", "utilities-terminal-symbolic", FALSE },
+    { "SYSTEM SETTINGS", "settings", "emblem-system-symbolic", FALSE },
   };
 
-  for (guint i = 0; i < G_N_ELEMENTS (nav); i++)
+  gtk_container_add (GTK_CONTAINER (self->sidebar_list),
+                     make_nav_header ("TACTICAL REGISTRY // MENU"));
+
+  for (guint i = 0; i < G_N_ELEMENTS (primary_nav); i++)
+    {
+      GtkWidget *label = NULL;
+      GtkWidget *row = make_nav_row (primary_nav[i].icon,
+                                     primary_nav[i].text,
+                                     primary_nav[i].page,
+                                     primary_nav[i].is_compat ? &label : NULL);
+
+      if (primary_nav[i].is_compat)
+        self->lbl_nav_compat = label;
+
+      gtk_container_add (GTK_CONTAINER (self->sidebar_list), row);
+    }
+
+  gtk_container_add (GTK_CONTAINER (self->sidebar_list),
+                     make_nav_header ("AUXILIARY SYSTEMS"));
+
+  const struct
+  {
+    const gchar *text;
+    const gchar *page;
+    const gchar *icon;
+  } secondary_nav[] = {
+    { "NEXUS STORE", "store", "system-software-install-symbolic" },
+    { "DOWNLOAD QUEUE", "downloads", "folder-download-symbolic" },
+    { "PLAYSTYLE PROFILES", "profiles", "system-users-symbolic" },
+    { "ENVIRONMENT // DASHBOARD", "dashboard", "go-home-symbolic" },
+  };
+
+  for (guint i = 0; i < G_N_ELEMENTS (secondary_nav); i++)
     gtk_container_add (GTK_CONTAINER (self->sidebar_list),
-                       make_nav_row (nav[i].icon, nav[i].label, nav[i].page));
+                       make_nav_row (secondary_nav[i].icon,
+                                     secondary_nav[i].text,
+                                     secondary_nav[i].page, NULL));
 
-  gtk_box_pack_start (GTK_BOX (box), self->sidebar_list, TRUE, TRUE, 0);
+  GtkWidget *nav_scroll = gtk_scrolled_window_new (NULL, NULL);
+  gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (nav_scroll),
+                                  GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+  gtk_scrolled_window_set_overlay_scrolling (GTK_SCROLLED_WINDOW (nav_scroll),
+                                             TRUE);
+  gtk_container_add (GTK_CONTAINER (nav_scroll), self->sidebar_list);
+  gtk_style_context_add_class (gtk_widget_get_style_context (nav_scroll),
+                               "cn-nav-scroll");
+  gtk_box_pack_start (GTK_BOX (box), nav_scroll, TRUE, TRUE, 0);
 
-  GtkWidget *footer = gtk_box_new (GTK_ORIENTATION_VERTICAL, 6);
-  gtk_widget_set_margin_start (footer, 20);
-  gtk_widget_set_margin_end (footer, 20);
-  gtk_widget_set_margin_top (footer, 10);
-  gtk_widget_set_margin_bottom (footer, 16);
+  /* Footer: core modules status. */
+  GtkWidget *core_card = gtk_box_new (GTK_ORIENTATION_VERTICAL, 5);
+  gtk_style_context_add_class (gtk_widget_get_style_context (core_card),
+                               "cn-core-card");
+  gtk_widget_set_margin_start (core_card, 12);
+  gtk_widget_set_margin_end (core_card, 12);
+  gtk_widget_set_margin_top (core_card, 8);
+  gtk_widget_set_margin_bottom (core_card, 12);
+
+  GtkWidget *core_title = gtk_label_new ("CORE MODULES");
+  gtk_label_set_xalign (GTK_LABEL (core_title), 0.0f);
+  gtk_style_context_add_class (gtk_widget_get_style_context (core_title),
+                               "cn-core-title");
+
+  self->lbl_core_modules = gtk_label_new ("Scanning runtime modules…");
+  gtk_label_set_xalign (GTK_LABEL (self->lbl_core_modules), 0.0f);
+  gtk_label_set_line_wrap (GTK_LABEL (self->lbl_core_modules), TRUE);
+  gtk_label_set_max_width_chars (GTK_LABEL (self->lbl_core_modules), 29);
+  gtk_style_context_add_class (gtk_widget_get_style_context (
+                                 self->lbl_core_modules), "cn-core-modules");
 
   self->lbl_side_account = gtk_label_new ("NEXUS · SIGNED OUT");
   gtk_style_context_add_class (gtk_widget_get_style_context (
@@ -7013,24 +9376,169 @@ build_sidebar (CnWindow *self)
                                  self->lbl_side_account), "cn-pill-warn");
   gtk_widget_set_halign (self->lbl_side_account, GTK_ALIGN_START);
 
-  GtkWidget *version = gtk_label_new ("v" CN_VERSION " · GTK3");
+  GtkWidget *version = gtk_label_new ("NCPD // v" CN_VERSION " · GTK3");
   gtk_style_context_add_class (gtk_widget_get_style_context (version),
                                "cn-brand-sub");
   gtk_widget_set_halign (version, GTK_ALIGN_START);
 
-  gtk_box_pack_start (GTK_BOX (footer), self->lbl_side_account, FALSE, FALSE,
+  gtk_box_pack_start (GTK_BOX (core_card), core_title, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (core_card), self->lbl_core_modules, FALSE, FALSE,
                       0);
-  gtk_box_pack_start (GTK_BOX (footer), version, FALSE, FALSE, 0);
-  gtk_box_pack_end (GTK_BOX (box), footer, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (core_card), self->lbl_side_account, FALSE, FALSE,
+                      4);
+  gtk_box_pack_start (GTK_BOX (core_card), version, FALSE, FALSE, 0);
+  gtk_box_pack_end (GTK_BOX (box), core_card, FALSE, FALSE, 0);
 
   return box;
+}
+
+static GtkWidget *
+make_header_chip (const gchar *text, const gchar *extra_class)
+{
+  GtkWidget *label = gtk_label_new (text);
+
+  gtk_widget_set_valign (label, GTK_ALIGN_CENTER);
+  gtk_style_context_add_class (gtk_widget_get_style_context (label),
+                               "cn-chip");
+  if (extra_class != NULL)
+    gtk_style_context_add_class (gtk_widget_get_style_context (label),
+                                 extra_class);
+  return label;
+}
+
+static GtkWidget *
+build_tactical_header (CnWindow *self)
+{
+  GtkWidget *header = gtk_header_bar_new ();
+  gtk_header_bar_set_show_close_button (GTK_HEADER_BAR (header), TRUE);
+  gtk_style_context_add_class (gtk_widget_get_style_context (header),
+                               "cn-headerbar");
+
+  GtkWidget *bar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 10);
+  gtk_style_context_add_class (gtk_widget_get_style_context (bar),
+                               "cn-topbar");
+
+  gchar *logo_path = cn_theme_icon_path ();
+  GtkWidget *logo = NULL;
+
+  if (logo_path != NULL)
+    {
+      GdkPixbuf *pixbuf = gdk_pixbuf_new_from_file_at_scale (
+        logo_path, 38, 38, TRUE, NULL);
+
+      if (pixbuf != NULL)
+        {
+          logo = gtk_image_new_from_pixbuf (pixbuf);
+          g_object_unref (pixbuf);
+        }
+    }
+
+  if (logo == NULL)
+    {
+      logo = gtk_image_new_from_icon_name ("applications-games-symbolic",
+                                           GTK_ICON_SIZE_DND);
+      gtk_style_context_add_class (gtk_widget_get_style_context (logo),
+                                   "cn-logo");
+    }
+  else
+    {
+      gtk_style_context_add_class (gtk_widget_get_style_context (logo),
+                                   "cn-header-logo");
+    }
+
+  g_free (logo_path);
+
+  GtkWidget *brand_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  GtkWidget *title = gtk_label_new (
+    "NCPD // NIGHT CITY PACKAGE DISTRIBUTOR");
+  gchar *sub_text = g_strdup_printf (
+    "v%s // DEPLOYMENT & COMPATIBILITY PROTOCOL", CN_VERSION);
+  GtkWidget *subtitle = gtk_label_new (sub_text);
+  g_free (sub_text);
+
+  gtk_label_set_xalign (GTK_LABEL (title), 0.0f);
+  gtk_label_set_xalign (GTK_LABEL (subtitle), 0.0f);
+  gtk_label_set_ellipsize (GTK_LABEL (title), PANGO_ELLIPSIZE_END);
+  gtk_label_set_ellipsize (GTK_LABEL (subtitle), PANGO_ELLIPSIZE_END);
+  gtk_style_context_add_class (gtk_widget_get_style_context (title),
+                               "cn-header-title");
+  gtk_style_context_add_class (gtk_widget_get_style_context (subtitle),
+                               "cn-header-sub");
+  gtk_box_pack_start (GTK_BOX (brand_box), title, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (brand_box), subtitle, FALSE, FALSE, 0);
+  gtk_widget_set_size_request (brand_box, 300, -1);
+  gtk_widget_set_valign (logo, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign (brand_box, GTK_ALIGN_CENTER);
+
+  GtkWidget *chips = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
+  gtk_style_context_add_class (gtk_widget_get_style_context (chips),
+                               "cn-chip-row");
+
+  GtkWidget *chip_precinct = make_header_chip (
+    "PRECINCT: NIGHT CITY (DISTRICT 04)", NULL);
+  self->lbl_chip_target = make_header_chip (
+    "TARGET: Cyberpunk 2077 (SCANNING…)", NULL);
+  self->lbl_chip_packages = make_header_chip ("PACKAGES: 0 DEPLOYED", NULL);
+  self->lbl_chip_inactive = make_header_chip ("INACTIVE: 0", NULL);
+  self->lbl_chip_violations = make_header_chip ("VIOLATIONS: 0 DETECTED",
+                                                "cn-chip-bad");
+
+  gtk_box_pack_start (GTK_BOX (chips), chip_precinct, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (chips), self->lbl_chip_target, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (chips), self->lbl_chip_packages, FALSE, FALSE,
+                      0);
+  gtk_box_pack_start (GTK_BOX (chips), self->lbl_chip_inactive, FALSE, FALSE,
+                      0);
+  gtk_box_pack_start (GTK_BOX (chips), self->lbl_chip_violations, FALSE, FALSE,
+                      0);
+
+  gtk_widget_set_valign (chips, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign (bar, GTK_ALIGN_CENTER);
+  gtk_box_pack_start (GTK_BOX (bar), logo, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (bar), brand_box, FALSE, FALSE, 0);
+  gtk_box_pack_start (GTK_BOX (bar), chips, FALSE, FALSE, 0);
+  gtk_header_bar_pack_start (GTK_HEADER_BAR (header), bar);
+
+  self->btn_deploy_launch = gtk_button_new_with_label (
+    "[ DEPLOY & LAUNCH GAME ]");
+  gtk_widget_set_valign (self->btn_deploy_launch, GTK_ALIGN_CENTER);
+  gtk_style_context_add_class (
+    gtk_widget_get_style_context (self->btn_deploy_launch), "cn-deploy-cta");
+  gtk_widget_set_tooltip_text (self->btn_deploy_launch,
+                               "Apply the current load order and launch "
+                               "Cyberpunk 2077");
+  g_signal_connect (self->btn_deploy_launch, "clicked",
+                    G_CALLBACK (on_deploy_and_launch_clicked), self);
+  gtk_header_bar_pack_end (GTK_HEADER_BAR (header), self->btn_deploy_launch);
+
+  GtkWidget *settings_button = gtk_button_new_from_icon_name (
+    "emblem-system-symbolic", GTK_ICON_SIZE_BUTTON);
+  gtk_widget_set_valign (settings_button, GTK_ALIGN_CENTER);
+  gtk_style_context_add_class (gtk_widget_get_style_context (settings_button),
+                               "cn-header-button");
+  gtk_widget_set_tooltip_text (settings_button, "System settings");
+  g_signal_connect_swapped (settings_button, "clicked",
+                            G_CALLBACK (open_settings_page), self);
+  gtk_header_bar_pack_end (GTK_HEADER_BAR (header), settings_button);
+
+  GtkWidget *refresh = gtk_button_new_from_icon_name ("view-refresh-symbolic",
+                                                      GTK_ICON_SIZE_BUTTON);
+  gtk_widget_set_valign (refresh, GTK_ALIGN_CENTER);
+  gtk_style_context_add_class (gtk_widget_get_style_context (refresh),
+                               "cn-header-button");
+  gtk_widget_set_tooltip_text (refresh, "Rescan Steam, game files and mods");
+  g_signal_connect_swapped (refresh, "clicked", G_CALLBACK (refresh_data), self);
+  gtk_header_bar_pack_end (GTK_HEADER_BAR (header), refresh);
+
+  return header;
 }
 
 static void
 cn_window_init (CnWindow *self)
 {
-  gtk_window_set_default_size (GTK_WINDOW (self), 1200, 780);
-  gtk_window_set_title (GTK_WINDOW (self), "Cyber Nexus");
+  gtk_window_set_default_size (GTK_WINDOW (self), 1360, 840);
+  gtk_window_set_title (GTK_WINDOW (self),
+                        "NCPD // Night City Package Distributor");
   gchar *window_icon = cn_theme_icon_path ();
   GError *icon_error = NULL;
 
@@ -7040,44 +9548,13 @@ cn_window_init (CnWindow *self)
     {
       g_clear_error (&icon_error);
       gtk_window_set_icon_name (GTK_WINDOW (self),
-                                "io.github._0pl1v10n.CyberNexus");
+                                "io.github._0pl1v10n.NCPD");
     }
 
   g_free (window_icon);
 
-  GtkWidget *header = gtk_header_bar_new ();
-  gtk_header_bar_set_show_close_button (GTK_HEADER_BAR (header), TRUE);
-
-  GtkWidget *title_box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
-  GtkWidget *title = gtk_label_new ("Cyber Nexus");
-  GtkWidget *subtitle = gtk_label_new ("Cyberpunk 2077 · curated pack");
-
-  gtk_label_set_xalign (GTK_LABEL (title), 0.0f);
-  gtk_label_set_xalign (GTK_LABEL (subtitle), 0.0f);
-  gtk_style_context_add_class (gtk_widget_get_style_context (title),
-                               "cn-header-title");
-  gtk_style_context_add_class (gtk_widget_get_style_context (subtitle),
-                               "cn-header-sub");
-  gtk_box_pack_start (GTK_BOX (title_box), title, FALSE, FALSE, 0);
-  gtk_box_pack_start (GTK_BOX (title_box), subtitle, FALSE, FALSE, 0);
-  gtk_header_bar_set_custom_title (GTK_HEADER_BAR (header), title_box);
+  GtkWidget *header = build_tactical_header (self);
   gtk_window_set_titlebar (GTK_WINDOW (self), header);
-
-  GtkWidget *refresh = gtk_button_new_from_icon_name ("view-refresh-symbolic",
-                                                      GTK_ICON_SIZE_BUTTON);
-  gtk_widget_set_tooltip_text (refresh, "Rescan Steam and the mods folder");
-  g_signal_connect_swapped (refresh, "clicked", G_CALLBACK (refresh_data), self);
-  gtk_header_bar_pack_end (GTK_HEADER_BAR (header), refresh);
-
-  GtkWidget *settings_button = gtk_button_new_from_icon_name (
-    "emblem-system-symbolic", GTK_ICON_SIZE_BUTTON);
-  gtk_widget_set_tooltip_text (settings_button, "Settings");
-  g_signal_connect_swapped (settings_button, "clicked",
-                            G_CALLBACK (open_settings_page), self);
-  gtk_header_bar_pack_end (GTK_HEADER_BAR (header), settings_button);
-
-  GtkWidget *play = make_play_button (self, "cn-play-header", FALSE);
-  gtk_header_bar_pack_end (GTK_HEADER_BAR (header), play);
 
   /* Load persisted store preferences before the store widgets are built. */
   CnSettings *initial_settings = cn_settings_load ();
@@ -7103,40 +9580,50 @@ cn_window_init (CnWindow *self)
   self->stack = gtk_stack_new ();
   gtk_stack_set_transition_type (GTK_STACK (self->stack),
                                  GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
-  gtk_stack_set_transition_duration (GTK_STACK (self->stack), 180);
+  gtk_stack_set_transition_duration (GTK_STACK (self->stack), 160);
   g_signal_connect (self->stack, "notify::visible-child",
                     G_CALLBACK (on_stack_visible_child_changed), self);
 
   GtkWidget *root = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+  gtk_style_context_add_class (gtk_widget_get_style_context (root),
+                               "cn-shell");
   gtk_box_pack_start (GTK_BOX (root), build_sidebar (self), FALSE, FALSE, 0);
   gtk_box_pack_start (GTK_BOX (root), self->stack, TRUE, TRUE, 0);
 
   GtkWidget *shell = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+  gtk_style_context_add_class (gtk_widget_get_style_context (shell),
+                               "cn-shell");
   gtk_box_pack_start (GTK_BOX (shell), build_app_update_bar (self), FALSE,
                       FALSE, 0);
   gtk_box_pack_start (GTK_BOX (shell), root, TRUE, TRUE, 0);
   gtk_container_add (GTK_CONTAINER (self), shell);
 
+  gtk_stack_add_titled (GTK_STACK (self->stack), build_registry_page (self),
+                        "registry", "Package Registry");
   gtk_stack_add_titled (GTK_STACK (self->stack),
                         make_page_scroll (build_dashboard (self)),
-                        "dashboard", "Dashboard");
+                        "dashboard", "Environment");
   gtk_stack_add_titled (GTK_STACK (self->stack), build_mods (self),
-                        "mods", "Mods");
+                        "mods", "Load Order");
   gtk_stack_add_titled (GTK_STACK (self->stack), build_store (self),
-                        "store", "Store");
+                        "store", "Nexus Store");
   gtk_stack_add_titled (GTK_STACK (self->stack), build_files (self),
-                        "files", "Files");
+                        "files", "Quarantine");
   gtk_stack_add_titled (GTK_STACK (self->stack),
                         make_page_scroll (build_updates (self)),
-                        "updates", "Updates");
+                        "updates", "Compatibility Scan");
   gtk_stack_add_titled (GTK_STACK (self->stack),
                         make_page_scroll (build_profiles (self)),
-                        "profiles", "Profiles");
+                        "profiles", "Playstyle Profiles");
   gtk_stack_add_titled (GTK_STACK (self->stack), build_downloads (self),
                         "downloads", "Downloads");
   gtk_stack_add_titled (GTK_STACK (self->stack),
                         make_page_scroll (build_settings (self)),
                         "settings", "Settings");
+  gtk_stack_add_titled (GTK_STACK (self->stack), build_logs_page (self),
+                        "logs", "Precinct Logs");
+
+  gtk_stack_set_visible_child_name (GTK_STACK (self->stack), "registry");
 
   refresh_data (self);
   cn_window_refresh_account (GTK_WIDGET (self));

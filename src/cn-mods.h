@@ -14,7 +14,7 @@ typedef struct
   gint64 mod_id;
   gint64 file_id;
   gchar *category;
-  gchar *source;     /* where it was discovered: Cyber Nexus, Amethyst, Steam… */
+  gchar *source;     /* where it was discovered: NCPD, Amethyst, Steam… */
   gint64 size;       /* actual bytes on disk */
   gboolean personal; /* local-only overlay (never uploaded) */
 } CnMod;
@@ -35,10 +35,10 @@ GPtrArray *cn_mods_scan_lenient (const gchar *mods_dir,
 
 void cn_mods_free (GPtrArray *mods);
 
-/* Resolve Cyber Nexus's own mods directory (never the game dir). */
+/* Resolve NCPD's own mods directory (never the game dir). */
 gchar *cn_mods_default_dir (const gchar *steam_library, const gchar *game_path);
 
-/* Scan Cyber Nexus mods plus known game/Amethyst locations. @amethyst_dir is
+/* Scan NCPD mods plus known game/Amethyst locations. @amethyst_dir is
  * an optional override: either the Amethyst per-game staging folder, the
  * Amethyst staging root (containing "Cyberpunk 2077/mods"), or the Amethyst
  * config directory (containing games/Cyberpunk 2077/paths.json). */

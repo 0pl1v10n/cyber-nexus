@@ -1,4 +1,4 @@
-# Cyber Nexus
+# NCPD
 
 A native Linux (C + GTK3) client for a curated Cyberpunk 2077 mod pack, with
 Steam/Proton detection, game-build tracking, dependency handling, a built-in
@@ -10,8 +10,8 @@ This is an early but working prototype. It currently:
 
 - Detects the Steam library and the Cyberpunk 2077 install (`appmanifest_1091500.acf`)
 - Reads and displays the installed Steam `buildid`
-- Owns its managed mod library (`<Steam library>/cyber-nexus-mods` or
-  `~/.local/share/cyber-nexus/mods`; `CYBER_NEXUS_MODS_DIR` or Settings
+- Owns its managed mod library (`<Steam library>/ncpd-mods` or
+  `~/.local/share/ncpd/mods`; `NCPD_MODS_DIR` or Settings
   overrides it) and shows name/author/version/source/size for every mod
 - Scans the whole Cyberpunk Steam directory read-only (REDmod `mods`, CET,
   RED4EXT plugins, `archive/pc/mod`, `r6/tweaks`, `r6/scripts`, `r6/input`,
@@ -23,8 +23,10 @@ This is an early but working prototype. It currently:
 - Resolves a playstyle to the required-dependency closure
 - Writes a local overlay manifest (`local-pack.json`) with SHA-256 hashes of
   the user's own mod folders
-- Uses a built-in “Graphite” theme: layered dark surfaces, an indigo accent,
-  short eased transitions, and slide/fade stack navigation
+- Uses the built-in NCPD tactical theme: near-black navy surfaces, thin
+  blue-gray borders, cyan accents, a yellow Deploy & Launch CTA, red violation
+  panels, condensed/monospace readouts, eased transitions, and slide/fade stack
+  navigation
 - Launches Cyberpunk 2077 through Steam/Proton from a prominent Play button and
   reports when the game process is running
 - Records a dependency-safe user selection (`selection.json`) with optional
@@ -43,7 +45,7 @@ This is an early but working prototype. It currently:
 - Installs the newest main file from the Nexus store in one click, downloads
   it with resume, installs it into the library, and imports it directly into
   Cyberpunk through the conflict-checked deployment journal; free accounts use
-  Nexus's browser `nxm://` handoff, which Cyber Nexus resolves, downloads,
+  Nexus's browser `nxm://` handoff, which NCPD resolves, downloads,
   installs, and imports on a worker thread
 - Uninstalls store mods by matching `meta.ini` mod id, removing their
   journalled game files first when deployed and never touching unmanaged files
@@ -53,14 +55,19 @@ This is an early but working prototype. It currently:
   mod library / downloads / Amethyst paths, store page size and hide-18+
   default, and automatic update checks
 - Checks the installed build against Steam's public build, pinned mod versions
-  on Nexus, the curated pack source, and GitHub releases for Cyber Nexus
+  on Nexus, the curated pack source, and GitHub releases for NCPD
   itself, with an automatic app-update check at startup and a reminder when a
   newer release exists
-- Shows a pack-first UI: branded sidebar with the new Cyber Nexus logo, a Play
-  hero, dashboard status tiles, a Mods page with per-mod on-disk status and a
-  Nexus right-click menu, a searchable Files page with drag-and-drop archive
-  import, playstyle switching, provider cards with connect links, and update
-  panels
+- Shows the tactical NCPD UI: a top status bar with the NCPD badge, live
+  precinct/target/deployment/violation chips and a Deploy & Launch button, a
+  case-file sidebar, and a Package Registry built from the live pack, game,
+  journal, and conflict state with search, dynamic filter chips, per-package
+  toggles, and a compatibility case file with a Cairo schematic, conflict
+  report, and directory/load-order actions
+- Includes a Precinct Logs page showing the rotating diagnostic log, plus a
+  dashboard, Mods page with per-mod on-disk status and a Nexus right-click
+  menu, a searchable Files page with drag-and-drop archive import, playstyle
+  switching, provider cards with connect links, and update panels
 - Writes a rotating diagnostic log with every UI action, network/store
   request, deployment step, and fatal-signal backtrace
 
@@ -89,7 +96,7 @@ CN_SMOKE_PAGE=store CN_SMOKE_IMAGE=/tmp/ui.png ./build/ui-smoke
 ```sh
 meson setup build
 meson compile -C build
-./build/cyber-nexus
+./build/ncpd
 ```
 
 Dependencies: `gtk+-3.0`, `glib-2.0`, `gio-2.0`, `json-glib-1.0`, and Meson/Ninja.
@@ -100,19 +107,19 @@ archive installs are enabled.
 ## Install
 
 Prebuilt packages are published on the
-[releases page](https://github.com/0pl1v10n/cyber-nexus/releases). Each release
+[releases page](https://github.com/0pl1v10n/ncpd/releases). Each release
 also attaches `pack.json`, which the Updates page uses as the curated pack
 source.
 
 Every package installs the `nxm://` scheme handler, so Nexus Mods “Mod manager
-download” buttons and the OAuth callback reach Cyber Nexus. The installed pack
-manifest lives at `/usr/share/cyber-nexus/pack.json`; a user copy in
-`~/.local/share/cyber-nexus/pack.json` takes precedence.
+download” buttons and the OAuth callback reach NCPD. The installed pack
+manifest lives at `/usr/share/ncpd/pack.json`; a user copy in
+`~/.local/share/ncpd/pack.json` takes precedence.
 
 ### Debian / Ubuntu
 
 ```sh
-sudo apt install ./cyber-nexus_*_amd64.deb
+sudo apt install ./ncpd_*_amd64.deb
 ```
 
 The package is built on Ubuntu 22.04 and runs on Debian 12/13 and Ubuntu
@@ -121,7 +128,7 @@ The package is built on Ubuntu 22.04 and runs on Debian 12/13 and Ubuntu
 ### Fedora
 
 ```sh
-sudo dnf install ./cyber-nexus-*.rpm
+sudo dnf install ./ncpd-*.rpm
 ```
 
 The RPM is built for the current Fedora release.
@@ -142,26 +149,26 @@ uses `SKIP` until a matching release exists.
 Run without installing:
 
 ```sh
-nix run github:0pl1v10n/cyber-nexus
+nix run github:0pl1v10n/ncpd
 ```
 
 Install into a profile:
 
 ```sh
-nix profile install github:0pl1v10n/cyber-nexus
+nix profile install github:0pl1v10n/ncpd
 ```
 
 For NixOS, add the flake as an input and enable the module:
 
 ```nix
 {
-  inputs.cyber-nexus.url = "github:0pl1v10n/cyber-nexus";
+  inputs.ncpd.url = "github:0pl1v10n/ncpd";
 
-  outputs = { self, nixpkgs, cyber-nexus, ... }: {
+  outputs = { self, nixpkgs, ncpd, ... }: {
     nixosConfigurations.host = nixpkgs.lib.nixosSystem {
       modules = [
-        cyber-nexus.nixosModules.default
-        { programs.cyber-nexus.enable = true; }
+        ncpd.nixosModules.default
+        { programs.ncpd.enable = true; }
       ];
     };
   };
@@ -171,7 +178,7 @@ For NixOS, add the flake as an input and enable the module:
 ### Generic tarball
 
 ```sh
-sudo tar -C / -xzf cyber-nexus-*-linux-x86_64.tar.gz
+sudo tar -C / -xzf ncpd-*-linux-x86_64.tar.gz
 sudo update-desktop-database /usr/share/applications
 ```
 
@@ -209,19 +216,19 @@ The GUI is the default. These commands are available for development and
 scripting:
 
 ```sh
-./build/cyber-nexus --dump
-./build/cyber-nexus --validate-pack [file]
-./build/cyber-nexus --resolve <playstyle> [--pack <file>]
-./build/cyber-nexus --overlay [file] [--no-hash]
-./build/cyber-nexus --deploy [--dry-run] [--playstyle <id>]
-./build/cyber-nexus --switch <playstyle>
-./build/cyber-nexus --verify
-./build/cyber-nexus --undeploy
-./build/cyber-nexus --check-updates
-./build/cyber-nexus --download <url> --dest <file>
-./build/cyber-nexus --install-archive <file> [--name <folder>]
-./build/cyber-nexus --oauth-url [--open]
-./build/cyber-nexus --whoami
+./build/ncpd --dump
+./build/ncpd --validate-pack [file]
+./build/ncpd --resolve <playstyle> [--pack <file>]
+./build/ncpd --overlay [file] [--no-hash]
+./build/ncpd --deploy [--dry-run] [--playstyle <id>]
+./build/ncpd --switch <playstyle>
+./build/ncpd --verify
+./build/ncpd --undeploy
+./build/ncpd --check-updates
+./build/ncpd --download <url> --dest <file>
+./build/ncpd --install-archive <file> [--name <folder>]
+./build/ncpd --oauth-url [--open]
+./build/ncpd --whoami
 ```
 
 | Command | Purpose |
@@ -238,7 +245,7 @@ scripting:
 | `--download` | Resumable download to a destination file |
 | `--install-archive` | Extract and install a mod archive into the mods folder |
 
-`--overlay` defaults to `~/.local/share/cyber-nexus/local-pack.json`. The file is
+`--overlay` defaults to `~/.local/share/ncpd/local-pack.json`. The file is
 local-only: it is never uploaded, committed, or sent to a pack server.
 
 ## Configuration
@@ -247,17 +254,22 @@ Environment variables:
 
 | Variable | Purpose |
 |---|---|
-| `CYBER_NEXUS_MODS_DIR` | Explicit mod library path (default `~/.local/share/cyber-nexus/mods`) |
-| `CYBER_NEXUS_LOCAL_PREFIXES` | Comma-separated folder prefixes treated as a personal overlay (default `Sky0_`) |
-| `CYBER_NEXUS_PACK_FILE` | Explicit pack manifest path |
-| `CYBER_NEXUS_STYLE_FILE` | Explicit stylesheet path (development) |
-| `CYBER_NEXUS_LOG_FILE` | Explicit diagnostic log path (default `$XDG_STATE_HOME/cyber-nexus/cyber-nexus.log`) |
-| `CYBER_NEXUS_NO_UPDATE_CHECK` | Disable automatic app-update checks |
-| `CYBER_NEXUS_SETTINGS_FILE` | Explicit settings INI path (development/tests) |
-| `CYBER_NEXUS_ICON_FILE` | Explicit PNG app logo path (development) |
+| `NCPD_MODS_DIR` | Explicit mod library path (default `~/.local/share/ncpd/mods`) |
+| `NCPD_LOCAL_PREFIXES` | Comma-separated folder prefixes treated as a personal overlay (default `Sky0_`) |
+| `NCPD_PACK_FILE` | Explicit pack manifest path |
+| `NCPD_STYLE_FILE` | Explicit stylesheet path (development) |
+| `NCPD_LOG_FILE` | Explicit diagnostic log path (default `$XDG_STATE_HOME/ncpd/ncpd.log`) |
+| `NCPD_NO_UPDATE_CHECK` | Disable automatic app-update checks |
+| `NCPD_SETTINGS_FILE` | Explicit settings INI path (development/tests) |
+| `NCPD_ICON_FILE` | Explicit PNG app logo path (development) |
 | `STEAM_ROOT` | Override Steam root detection |
 
-Settings (`~/.config/cyber-nexus/settings.ini`, editable in the app's Settings
+Every `NCPD_*` variable also accepts its legacy `CYBER_NEXUS_*` name, so
+existing scripts and desktop entries keep working after the rename. Settings,
+selection, pack, and mod-library paths from the old Cyber Nexus install are
+imported automatically when the new locations are empty.
+
+Settings (`~/.config/ncpd/settings.ini`, editable in the app's Settings
 page) hold the Nexus OAuth client id and optional API key, the pack source URL,
 the GitHub update repository, optional mod library / downloads / Amethyst
 paths, the store page size, the hide-18+ default, and the automatic update
@@ -286,14 +298,14 @@ src/
   cn-archive.c  safe archive extraction and mod install
   cn-updates.c  Steam, Nexus, pack, and GitHub release checks
   cn-settings.c settings file
-  cn-theme.c    Graphite stylesheet loading
+  cn-theme.c    NCPD tactical stylesheet loading
   cn-util.c     INI parsing, directory size, SHA-256
 data/
   style.css
   *.desktop, *.metainfo.xml, *.svg
 packaging/
   debian/build-deb.sh   .deb builder
-  rpm/cyber-nexus.spec  Fedora/RHEL spec
+  rpm/ncpd.spec  Fedora/RHEL spec
   arch/PKGBUILD         Arch package recipe
 nix/module.nix          NixOS module
 flake.nix               Nix package + module output

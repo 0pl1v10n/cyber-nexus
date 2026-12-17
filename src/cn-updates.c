@@ -87,7 +87,7 @@ cn_updates_fetch_published_build (GError **error)
 {
 #ifdef HAVE_LIBSOUP
   SoupSession *session = soup_session_new_with_options (
-    "timeout", 20, "user-agent", "CyberNexus/" CN_VERSION, NULL);
+    "timeout", 20, "user-agent", "NCPD/" CN_VERSION, NULL);
   SoupMessage *message = soup_message_new (
     "GET", "https://api.steamcmd.net/v1/info/1091500");
 
@@ -208,7 +208,7 @@ cn_updates_fetch_app_release (const gchar *repo,
   gchar *url = g_strdup_printf (
     "https://api.github.com/repos/%s/releases/latest", repo);
   SoupSession *session = soup_session_new_with_options (
-    "timeout", 20, "user-agent", "CyberNexus/" CN_VERSION, NULL);
+    "timeout", 20, "user-agent", "NCPD/" CN_VERSION, NULL);
   SoupMessage *message = soup_message_new ("GET", url);
 
   g_free (url);
@@ -484,7 +484,7 @@ cn_updates_fetch_pack (const gchar *url, const gchar *local_version,
     }
 
   SoupSession *session = soup_session_new_with_options (
-    "timeout", 30, "user-agent", "CyberNexus/" CN_VERSION, NULL);
+    "timeout", 30, "user-agent", "NCPD/" CN_VERSION, NULL);
   SoupMessage *message = soup_message_new ("GET", url);
 
   if (message == NULL)
@@ -606,7 +606,7 @@ cn_updates_mod_version (gint64 mod_id, gint64 file_id,
 static gchar *
 build_state_path (void)
 {
-  return g_build_filename (g_get_user_config_dir (), "cyber-nexus",
+  return g_build_filename (g_get_user_config_dir (), "ncpd",
                            "last-build", NULL);
 }
 

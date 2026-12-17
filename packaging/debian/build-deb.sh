@@ -2,7 +2,7 @@
 # Build a Debian binary package (.deb) without debhelper.
 #
 # Usage:
-#   VERSION=0.1.0 packaging/debian/build-deb.sh
+#   VERSION=0.2.0 packaging/debian/build-deb.sh
 #
 # The default version comes from meson.build. The build is staged under a
 # temporary root, given Debian metadata, and packed with dpkg-deb.
@@ -26,7 +26,7 @@ trap 'rm -rf "$BUILD_DIR" "$PKGROOT"' EXIT
 meson setup "$BUILD_DIR" "$ROOT" \
   --prefix=/usr \
   --buildtype=release \
-  -Dgithub_repo=0pl1v10n/cyber-nexus
+  -Dgithub_repo=0pl1v10n/ncpd
 meson compile -C "$BUILD_DIR"
 DESTDIR="$PKGROOT" meson install -C "$BUILD_DIR"
 
@@ -48,7 +48,7 @@ desktop-file-utils, \
 hicolor-icon-theme"
 
 cat > "$PKGROOT/DEBIAN/control" <<EOF
-Package: cyber-nexus
+Package: ncpd
 Version: $VERSION
 Section: games
 Priority: optional
@@ -56,9 +56,9 @@ Architecture: $ARCH
 Maintainer: 0pl1v10n <0pl1v10n@users.noreply.github.com>
 Installed-Size: $INSTALLED_SIZE
 Depends: $DEPENDS
-Homepage: https://github.com/0pl1v10n/cyber-nexus
+Homepage: https://github.com/0pl1v10n/ncpd
 Description: Curated Cyberpunk 2077 mod pack manager
- Cyber Nexus is a native GTK3 manager for a curated Cyberpunk 2077 mod
+ NCPD is a native GTK3 manager for a curated Cyberpunk 2077 mod
  pack. It detects Steam/Proton installations, tracks the game build,
  validates dependencies, deploys and undeploys mods with a journal, and
  browses the Nexus Mods catalogue.
@@ -95,4 +95,4 @@ chmod 755 "$PKGROOT/DEBIAN/postinst" "$PKGROOT/DEBIAN/postrm"
 
 mkdir -p "$ROOT/dist"
 dpkg-deb --build --root-owner-group "$PKGROOT" \
-  "$ROOT/dist/cyber-nexus_${VERSION}_${ARCH}.deb"
+  "$ROOT/dist/ncpd_${VERSION}_${ARCH}.deb"

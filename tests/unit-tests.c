@@ -1,4 +1,4 @@
-/* Unit tests for Cyber Nexus core services. */
+/* Unit tests for NCPD core services. */
 
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -16,6 +16,7 @@
 #include "cn-settings.h"
 #include "cn-store.h"
 #include "cn-updates.h"
+#include "cn-util.h"
 
 static gchar *
 test_pack_path (void)
@@ -345,8 +346,8 @@ test_settings_roundtrip (void)
   g_assert_nonnull (root);
 
   gchar *path = g_build_filename (root, "settings.ini", NULL);
-  gchar *old_override = g_strdup (g_getenv ("CYBER_NEXUS_SETTINGS_FILE"));
-  g_setenv ("CYBER_NEXUS_SETTINGS_FILE", path, TRUE);
+  gchar *old_override = g_strdup (g_getenv ("NCPD_SETTINGS_FILE"));
+  g_setenv ("NCPD_SETTINGS_FILE", path, TRUE);
 
   GError *error = NULL;
   CnSettings *defaults = cn_settings_load ();
@@ -404,13 +405,98 @@ test_settings_roundtrip (void)
   cn_settings_free (reloaded);
 
   if (old_override != NULL)
-    g_setenv ("CYBER_NEXUS_SETTINGS_FILE", old_override, TRUE);
+    g_setenv ("NCPD_SETTINGS_FILE", old_override, TRUE);
   else
-    g_unsetenv ("CYBER_NEXUS_SETTINGS_FILE");
+    g_unsetenv ("NCPD_SETTINGS_FILE");
 
   g_free (old_override);
   cn_remove_tree (root);
   g_free (path);
+  g_free (root);
+}
+
+static void
+test_env_override_legacy (void)
+{
+  g_unsetenv ("NCPD_UNIT_TEST_OVERRIDE");
+  g_unsetenv ("CYBER_NEXUS_UNIT_TEST_OVERRIDE");
+  g_assert_null (cn_env_override ("UNIT_TEST_OVERRIDE"));
+
+  g_setenv ("CYBER_NEXUS_UNIT_TEST_OVERRIDE", "legacy", TRUE);
+  g_assert_cmpstr (cn_env_override ("UNIT_TEST_OVERRIDE"), ==, "legacy");
+
+  g_setenv ("NCPD_UNIT_TEST_OVERRIDE", "current", TRUE);
+  g_assert_cmpstr (cn_env_override ("UNIT_TEST_OVERRIDE"), ==, "current");
+
+  g_unsetenv ("NCPD_UNIT_TEST_OVERRIDE");
+  g_unsetenv ("CYBER_NEXUS_UNIT_TEST_OVERRIDE");
+}
+
+static void
+test_legacy_settings_import (void)
+{
+  gchar *root = g_dir_make_tmp ("cn-test-legacy-settings-XXXXXX", NULL);
+  g_assert_nonnull (root);
+
+  gchar *old_xdg = g_strdup (g_getenv ("XDG_CONFIG_HOME"));
+  gchar *old_override = g_strdup (g_getenv ("NCPD_SETTINGS_FILE"));
+  gchar *old_legacy_override = g_strdup (
+    g_getenv ("CYBER_NEXUS_SETTINGS_FILE"));
+  g_unsetenv ("NCPD_SETTINGS_FILE");
+  g_unsetenv ("CYBER_NEXUS_SETTINGS_FILE");
+  g_setenv ("XDG_CONFIG_HOME", root, TRUE);
+
+  gchar *legacy_dir = g_build_filename (root, "cyber-nexus", NULL);
+  g_assert_cmpint (g_mkdir_with_parents (legacy_dir, 0755), ==, 0);
+  gchar *legacy_path = g_build_filename (legacy_dir, "settings.ini", NULL);
+  g_assert_true (write_text (
+    legacy_path,
+    "[account]\n"
+    "api_key=legacy-key-456\n"
+    "\n[pack]\n"
+    "pack_source_url=https://github.com/0pl1v10n/cyber-nexus/releases/latest/download/pack.json\n"
+    "\n[updates]\n"
+    "github_repo=0pl1v10n/cyber-nexus\n"
+    "\n[store]\n"
+    "store_page_size=12\n"
+    "hide_adult=false\n"));
+
+  CnSettings *loaded = cn_settings_load ();
+  g_assert_nonnull (loaded);
+  g_assert_cmpstr (loaded->api_key, ==, "legacy-key-456");
+  g_assert_cmpstr (loaded->github_repo, ==, "0pl1v10n/ncpd");
+  g_assert_nonnull (strstr (loaded->pack_source_url,
+                            "github.com/0pl1v10n/ncpd/releases/latest/download/pack.json"));
+  g_assert_cmpuint (loaded->store_page_size, ==, 12);
+  g_assert_false (loaded->hide_adult);
+
+  GError *error = NULL;
+  g_assert_true (cn_settings_save (loaded, &error));
+  g_assert_no_error (error);
+  cn_settings_free (loaded);
+
+  gchar *new_path = g_build_filename (root, "ncpd", "settings.ini", NULL);
+  g_assert_true (g_file_test (new_path, G_FILE_TEST_IS_REGULAR));
+
+  g_free (new_path);
+  g_free (legacy_path);
+  g_free (legacy_dir);
+  if (old_xdg != NULL)
+    g_setenv ("XDG_CONFIG_HOME", old_xdg, TRUE);
+  else
+    g_unsetenv ("XDG_CONFIG_HOME");
+  if (old_override != NULL)
+    g_setenv ("NCPD_SETTINGS_FILE", old_override, TRUE);
+  else
+    g_unsetenv ("NCPD_SETTINGS_FILE");
+  if (old_legacy_override != NULL)
+    g_setenv ("CYBER_NEXUS_SETTINGS_FILE", old_legacy_override, TRUE);
+  else
+    g_unsetenv ("CYBER_NEXUS_SETTINGS_FILE");
+  g_free (old_xdg);
+  g_free (old_override);
+  g_free (old_legacy_override);
+  cn_remove_tree (root);
   g_free (root);
 }
 
@@ -759,7 +845,7 @@ test_scan_sources (void)
                                           "Sky0_");
   g_assert_nonnull (mods);
 
-  g_assert_true (has_mod_named (mods, "FromLibrary", "Cyber Nexus"));
+  g_assert_true (has_mod_named (mods, "FromLibrary", "NCPD"));
   g_assert_true (has_mod_named (mods, "RedMod", "REDmod"));
   g_assert_true (has_mod_named (mods, "SomePlugin.asi", "Plugin"));
   g_assert_true (has_mod_named (mods, "CetMod", "CET"));
@@ -801,6 +887,8 @@ main (int argc, char **argv)
   g_test_add_func ("/install/find-folder", test_install_find_folder);
   g_test_add_func ("/store/choose-file", test_store_choose_file);
   g_test_add_func ("/settings/roundtrip", test_settings_roundtrip);
+  g_test_add_func ("/settings/legacy-import", test_legacy_settings_import);
+  g_test_add_func ("/util/env-override", test_env_override_legacy);
   g_test_add_func ("/deploy/import-remove", test_deployment_import_remove);
   g_test_add_func ("/store/search-variables", test_store_search_variables);
   g_test_add_func ("/store/parse-files", test_store_parse_files);

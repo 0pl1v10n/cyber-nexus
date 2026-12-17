@@ -1,38 +1,45 @@
-/* Cyber Nexus — "Graphite" theme.
+/* NCPD — tactical "Night City" theme.
  *
- * A calm, modern desktop look: layered graphite surfaces, one soft indigo
- * accent, generous spacing and short eased transitions. No wallpaper-derived
- * palettes and no neon yellow. */
+ * Near-black navy surfaces, thin blue-gray borders, cyan accents, a bright
+ * yellow deploy CTA, red violation panels and green deployed indicators.
+ * Condensed headings and monospace readouts match the NCPD case-file look. */
 
-@define-color cn_bg #0e1015;
-@define-color cn_bg_alt #12141b;
-@define-color cn_sidebar #101218;
-@define-color cn_card #171a22;
-@define-color cn_card_hi #1d212b;
-@define-color cn_fg #e9ecf3;
-@define-color cn_dim #9aa3b4;
-@define-color cn_faint #6f788a;
-@define-color cn_accent #8b9dff;
-@define-color cn_accent_hi #a8b6ff;
-@define-color cn_border #262b36;
-@define-color cn_border_hi #363e4d;
-@define-color cn_success #62d69b;
-@define-color cn_warning #e6b86c;
-@define-color cn_error #f27c86;
+@define-color cn_bg #070c12;
+@define-color cn_bg_alt #0b121a;
+@define-color cn_sidebar #0b1118;
+@define-color cn_panel #0e151d;
+@define-color cn_card #111922;
+@define-color cn_card_hi #15212d;
+@define-color cn_fg #e8f0f7;
+@define-color cn_dim #9db0c2;
+@define-color cn_faint #6f8599;
+@define-color cn_accent #3b82f6;
+@define-color cn_accent_hi #7cc4ff;
+@define-color cn_cyan #56b6e8;
+@define-color cn_border #1e2c3a;
+@define-color cn_border_hi #2d4155;
+@define-color cn_success #4ade9c;
+@define-color cn_warning #f2c230;
+@define-color cn_error #ff5f6d;
 
 window {
   background-color: @cn_bg;
   color: @cn_fg;
-  font-family: "Inter", "Cantarell", "Noto Sans", sans-serif;
-  font-size: 14px;
+  font-family: "Fira Sans Condensed", "DejaVu Sans Condensed", "Cantarell",
+               sans-serif;
+  font-size: 12px;
 }
 
+/* --- top bar ------------------------------------------------------------- */
+
 headerbar {
-  background-image: linear-gradient(to bottom, #14171f, #101219);
+  background-image: none;
+  background-color: @cn_bg_alt;
   color: @cn_fg;
+  border: none;
   border-bottom: 1px solid @cn_border;
-  box-shadow: 0 1px 0 alpha(#ffffff, 0.025);
-  min-height: 54px;
+  box-shadow: none;
+  min-height: 66px;
   padding: 0 8px;
 }
 
@@ -40,91 +47,288 @@ headerbar .title {
   font-weight: 700;
 }
 
+.cn-topbar {
+  padding: 0;
+}
+
+.cn-header-logo {
+  border-radius: 3px;
+}
+
 .cn-header-title {
-  font-size: 15px;
-  font-weight: 700;
-  color: @cn_fg;
+  font-family: "Fira Sans Condensed", "DejaVu Sans Condensed", sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  color: #f4f8fc;
+  letter-spacing: 0;
 }
 
 .cn-header-sub {
-  font-size: 11px;
-  color: @cn_faint;
+  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 7px;
+  font-weight: 600;
+  color: #7e97ad;
+  letter-spacing: 0.4px;
 }
 
-/* --- sidebar ------------------------------------------------------------ */
+.cn-chip-row {
+  margin-left: 2px;
+}
+
+.cn-chip {
+  background-color: #101a24;
+  border: 1px solid #26394c;
+  border-radius: 2px;
+  color: #bfd0df;
+  font-family: "Fira Sans Condensed", "DejaVu Sans Condensed", sans-serif;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  padding: 3px 6px;
+}
+
+.cn-chip-bad {
+  background-color: #38131b;
+  border-color: #7b2a36;
+  color: #ff6b78;
+}
+
+.cn-chip-muted {
+  background-color: #0e161f;
+  border-color: #1e2c3a;
+  color: #7f93a7;
+}
+
+button.cn-deploy-cta {
+  background-image: none;
+  background-color: #f5c22e;
+  border: 1px solid #ffd75e;
+  border-radius: 3px;
+  color: #0a0f15;
+  font-family: "Fira Sans Condensed", "DejaVu Sans Condensed", sans-serif;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  padding: 8px 13px;
+  min-height: 0;
+  box-shadow: none;
+}
+
+button.cn-deploy-cta:hover {
+  background-color: #ffd54a;
+  border-color: #ffe48c;
+  color: #0a0f15;
+}
+
+button.cn-deploy-cta:active {
+  background-color: #dcae20;
+}
+
+button.cn-deploy-cta:disabled {
+  background-color: alpha(#f5c22e, 0.28);
+  border-color: alpha(#f5c22e, 0.25);
+  color: alpha(#0a0f15, 0.6);
+}
+
+button.cn-header-button {
+  background-image: none;
+  background-color: #101a24;
+  border: 1px solid #26394c;
+  border-radius: 2px;
+  color: #b9cbd9;
+  padding: 5px;
+  min-height: 0;
+  min-width: 0;
+  box-shadow: none;
+}
+
+button.cn-header-button:hover {
+  background-color: #162432;
+  border-color: #3b82f6;
+  color: #e8f0f7;
+}
+
+headerbar button:not(.cn-deploy-cta):not(.cn-header-button) {
+  background-image: none;
+  background-color: #101a24;
+  border: 1px solid #26394c;
+  border-radius: 2px;
+  color: #b9cbd9;
+  min-height: 18px;
+  min-width: 18px;
+  padding: 2px;
+  box-shadow: none;
+}
+
+/* --- sidebar ------------------------------------------------------------- */
 
 .cn-sidebar {
   background-color: @cn_sidebar;
   border-right: 1px solid @cn_border;
 }
 
+.cn-sidebar-badge {
+  background-color: #f5c22e;
+  border-radius: 2px;
+  color: #0a0f15;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  padding: 4px 5px;
+}
+
 .cn-sidebar list {
   background-color: transparent;
 }
 
+.cn-nav-scroll {
+  background-color: transparent;
+  border: none;
+}
+
+list.cn-nav-list {
+  background-color: transparent;
+  padding: 4px 0;
+}
+
 .cn-sidebar row {
-  padding: 10px 12px;
-  border-radius: 10px;
-  margin: 2px 12px;
-  border: 1px solid transparent;
+  background-color: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
   color: @cn_dim;
-  transition: background-color 140ms ease, color 140ms ease,
-              border-color 140ms ease, box-shadow 140ms ease;
 }
 
-.cn-sidebar row:hover {
-  background-color: alpha(@cn_fg, 0.045);
-  color: @cn_fg;
+list.cn-nav-list row.cn-nav-header {
+  padding: 12px 14px 6px 14px;
+  background-color: transparent;
 }
 
-.cn-sidebar row:selected {
-  background-color: alpha(@cn_accent, 0.13);
-  border-color: alpha(@cn_accent, 0.22);
-  box-shadow: inset 3px 0 @cn_accent;
-  color: @cn_accent_hi;
+.cn-nav-header {
+  font-family: "Fira Sans Condensed", "DejaVu Sans Condensed", sans-serif;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: #9fb2c4;
 }
 
-.cn-sidebar row:selected image {
-  color: @cn_accent_hi;
+list.cn-nav-list row.cn-nav-row {
+  background-color: #0e1620;
+  border: 1px solid #223243;
+  border-radius: 3px;
+  margin: 3px 10px;
+  padding: 8px 9px;
+  color: #b6c8d8;
+  transition: background-color 120ms ease, border-color 120ms ease,
+              color 120ms ease;
+}
+
+list.cn-nav-list row.cn-nav-row:hover {
+  background-color: #122030;
+  border-color: #36536e;
+  color: #e8f0f7;
+}
+
+list.cn-nav-list row.cn-nav-row:selected {
+  background-image: linear-gradient(to right, #1c4d82, #12365a);
+  border-color: #3b82f6;
+  color: #f2f8ff;
+  box-shadow: inset 2px 0 #60a5fa;
+}
+
+.cn-nav-row-content {
+  padding: 0;
+}
+
+.cn-nav-marker {
+  color: #56718a;
+  font-size: 10px;
+}
+
+.cn-nav-label {
+  font-family: "Fira Sans Condensed", "DejaVu Sans Condensed", sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+}
+
+list.cn-nav-list row.cn-nav-row:selected .cn-nav-marker {
+  color: #7cc4ff;
+}
+
+list.cn-nav-list row.cn-nav-row:selected .cn-nav-label {
+  color: #f2f8ff;
+}
+
+.cn-core-card {
+  background-color: #0d151e;
+  border: 1px solid #223243;
+  border-radius: 3px;
+  padding: 9px 10px;
+}
+
+.cn-core-title {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  color: #9fb2c4;
+}
+
+.cn-core-modules {
+  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 8px;
+  color: #8fa9bf;
+  line-height: 1.35;
 }
 
 .cn-logo {
-  background-image: linear-gradient(145deg, #95a6ff, #6378ee);
-  border-radius: 11px;
+  background-color: #163f68;
+  border: 1px solid #3b82f6;
+  border-radius: 3px;
   color: #ffffff;
   padding: 7px;
 }
+
 .cn-brand-logo {
-  border-radius: 10px;
+  border-radius: 3px;
 }
 
 .cn-brand {
-  font-size: 17px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
   color: @cn_fg;
 }
 
 .cn-brand-sub {
-  font-size: 11px;
+  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 8px;
   color: @cn_faint;
 }
 
 /* --- page scaffolding ---------------------------------------------------- */
 
+.cn-shell {
+  background-color: @cn_bg;
+}
+
 .cn-page {
-  padding: 26px 30px 30px 30px;
+  padding: 16px 18px 18px 18px;
 }
 
 .cn-page-title {
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
   color: @cn_fg;
 }
 
 .cn-section-title {
-  font-size: 10px;
-  font-weight: 700;
-  color: @cn_faint;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: #93a8bc;
 }
 
 .dim-label {
@@ -136,166 +340,172 @@ headerbar .title {
 .cn-card {
   background-color: @cn_card;
   border: 1px solid @cn_border;
-  border-radius: 14px;
-  padding: 18px 20px;
-  box-shadow: 0 1px 2px alpha(#000000, 0.22);
+  border-radius: 3px;
+  padding: 13px 15px;
+  box-shadow: none;
 }
 
 .cn-hero {
-  background-image: linear-gradient(118deg, alpha(@cn_accent, 0.15),
-                                    alpha(@cn_accent, 0.02) 52%),
-                    linear-gradient(to bottom, #1a1e27, #161a21);
-  border-color: #303849;
+  background-image: linear-gradient(115deg, alpha(#3b82f6, 0.16),
+                                    alpha(#3b82f6, 0.02) 55%);
+  border-color: #2c4a68;
 }
 
 .cn-hero-title {
   font-size: 20px;
-  font-weight: 700;
+  font-weight: 800;
   color: @cn_fg;
 }
 
 .cn-stat-label {
-  font-size: 10px;
-  font-weight: 700;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
   color: @cn_faint;
 }
 
 .cn-stat-value {
-  font-size: 18px;
-  font-weight: 600;
+  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 14px;
+  font-weight: 700;
   color: @cn_fg;
 }
 
 .cn-notice {
-  font-size: 13px;
+  font-size: 12px;
   color: @cn_fg;
 }
 
 .cn-update-bar {
-  background-color: alpha(@cn_accent, 0.10);
-  border-bottom: 1px solid @cn_border;
+  background-color: #2a2410;
+  border-bottom: 1px solid #6b5718;
 }
 
 .cn-update-bar label {
-  color: @cn_fg;
+  color: #f5e4a8;
 }
 
 .cn-row-title {
-  font-size: 14px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 700;
   color: @cn_fg;
 }
 
 .cn-pill {
-  border-radius: 999px;
-  padding: 2px 10px;
-  font-size: 10px;
-  font-weight: 700;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  padding: 2px 7px;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
 }
 
 .cn-pill-ok {
-  background-color: alpha(@cn_success, 0.14);
-  color: @cn_success;
+  background-color: #0f2f24;
+  border-color: #1f6b4f;
+  color: #4ade9c;
 }
 
 .cn-pill-warn {
-  background-color: alpha(@cn_warning, 0.14);
-  color: @cn_warning;
+  background-color: #342b10;
+  border-color: #7a621a;
+  color: #f2c230;
 }
 
 .cn-pill-bad {
-  background-color: alpha(@cn_error, 0.14);
-  color: @cn_error;
+  background-color: #45161f;
+  border-color: #8a2c38;
+  color: #ff7b86;
 }
 
 .cn-pill-info {
-  background-color: alpha(@cn_accent, 0.14);
-  color: @cn_accent_hi;
+  background-color: #112b44;
+  border-color: #2c5d8a;
+  color: #7cc4ff;
 }
 
 .cn-pill-muted {
-  background-color: alpha(@cn_fg, 0.06);
-  color: @cn_dim;
+  background-color: #141d27;
+  border-color: #2a3a4a;
+  color: #8ea2b6;
 }
 
 /* --- controls ----------------------------------------------------------- */
 
 button {
-  background-image: linear-gradient(to bottom, #1c2029, #171a22);
-  background-color: #1a1d25;
-  border: 1px solid @cn_border;
+  background-image: none;
+  background-color: #131e29;
+  border: 1px solid @cn_border_hi;
   color: @cn_fg;
-  border-radius: 9px;
-  padding: 7px 15px;
-  transition: background-color 140ms ease, border-color 140ms ease,
-              color 140ms ease, box-shadow 140ms ease;
+  border-radius: 3px;
+  padding: 6px 12px;
+  min-height: 0;
+  text-shadow: none;
+  box-shadow: none;
+  transition: background-color 120ms ease, border-color 120ms ease,
+              color 120ms ease;
 }
 
 button:hover {
-  background-image: linear-gradient(to bottom, #232834, #1b1f28);
-  border-color: @cn_border_hi;
+  background-color: #1a2a3a;
+  border-color: #41607d;
   color: @cn_fg;
 }
 
 button:active {
-  background-image: linear-gradient(to bottom, #161920, #1a1d25);
+  background-color: #0f1821;
 }
 
 button:disabled {
-  color: alpha(@cn_dim, 0.55);
+  color: alpha(@cn_dim, 0.45);
   border-color: alpha(@cn_border, 0.7);
-  background-image: none;
   background-color: alpha(@cn_bg_alt, 0.6);
 }
 
 button.suggested-action {
-  background-image: linear-gradient(135deg, #98a7ff, #7184f3);
-  background-color: @cn_accent;
-  border: 1px solid #93a3ff;
-  color: #0c1020;
+  background-image: none;
+  background-color: #2563eb;
+  border: 1px solid #4b8df8;
+  color: #f5f9ff;
   font-weight: 700;
-  box-shadow: 0 5px 16px alpha(@cn_accent, 0.20);
+  box-shadow: none;
 }
 
 button.suggested-action:hover {
-  background-image: linear-gradient(135deg, #a7b4ff, #8091f7);
-  border-color: #a9b6ff;
-  color: #0c1020;
+  background-color: #3b82f6;
+  border-color: #74a9fb;
+  color: #ffffff;
 }
 
 button.suggested-action:disabled {
-  background-image: none;
-  background-color: alpha(@cn_accent, 0.22);
-  border-color: transparent;
-  color: alpha(#0c1020, 0.55);
-  box-shadow: none;
+  background-color: alpha(#2563eb, 0.25);
+  border-color: alpha(#3b82f6, 0.25);
+  color: alpha(#dbeafe, 0.55);
 }
 
 button.cn-play-button {
-  background-image: linear-gradient(135deg, #6bdfa5, #43c484);
-  background-color: #53cf93;
-  border: 1px solid #76e3ad;
-  color: #08130d;
+  background-image: none;
+  background-color: #16a36a;
+  border: 1px solid #37d393;
+  color: #f2fff9;
   font-weight: 700;
-  padding: 9px 24px;
+  padding: 8px 22px;
 }
 
 button.cn-play-button:hover {
-  background-image: linear-gradient(135deg, #7de9b3, #50cf8f);
-  border-color: #8ae9b8;
-  color: #08130d;
+  background-color: #1cc07e;
+  border-color: #62e3ae;
+  color: #ffffff;
 }
 
 button.cn-play-button:disabled {
-  background-image: none;
-  background-color: alpha(@cn_success, 0.16);
-  border-color: alpha(@cn_success, 0.25);
-  color: alpha(@cn_success, 0.7);
-  box-shadow: none;
+  background-color: alpha(#16a36a, 0.20);
+  border-color: alpha(#37d393, 0.25);
+  color: alpha(#b8f5db, 0.6);
 }
 
 button.cn-play-header {
-  padding: 7px 20px;
+  padding: 6px 18px;
 }
 
 button.cn-ghost {
@@ -312,21 +522,55 @@ button.cn-ghost:hover {
 }
 
 entry {
-  background-color: #0b0d12;
-  border: 1px solid @cn_border;
-  border-radius: 10px;
-  padding: 9px 12px;
+  background-color: #0a1118;
+  border: 1px solid #24374a;
+  border-radius: 3px;
+  padding: 8px 10px;
   color: @cn_fg;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  box-shadow: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
 }
 
 entry:focus {
-  border-color: alpha(@cn_accent, 0.75);
-  box-shadow: 0 0 0 3px alpha(@cn_accent, 0.10);
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 2px alpha(#3b82f6, 0.16);
+}
+
+entry selection {
+  background-color: #1d4f91;
+  color: #ffffff;
 }
 
 combobox button {
-  border-radius: 9px;
+  border-radius: 3px;
+  padding: 5px 10px;
+}
+
+combobox arrow {
+  color: @cn_dim;
+}
+
+spinbutton {
+  background-color: #0a1118;
+  border: 1px solid #24374a;
+  border-radius: 3px;
+  color: @cn_fg;
+}
+
+checkbutton {
+  color: @cn_dim;
+}
+
+checkbutton check {
+  background-color: #0a1118;
+  border: 1px solid #2a3d50;
+  border-radius: 2px;
+  color: #7cc4ff;
+}
+
+checkbutton check:checked {
+  background-color: #1d4f91;
+  border-color: #3b82f6;
 }
 
 separator {
@@ -334,53 +578,96 @@ separator {
 }
 
 spinner {
-  color: @cn_accent;
+  color: @cn_accent_hi;
 }
 
 scale trough {
   background-color: @cn_bg_alt;
-  border-radius: 999px;
-  min-height: 6px;
+  border-radius: 2px;
+  min-height: 4px;
 }
 
 scale highlight {
-  background-image: linear-gradient(to right, #7184f3, #98a7ff);
+  background-image: none;
+  background-color: @cn_accent;
+  border-radius: 2px;
+}
+
+/* --- switches ----------------------------------------------------------- */
+
+switch {
+  background-color: #1a2634;
+  border: 1px solid #2e4257;
   border-radius: 999px;
+  color: transparent;
+  min-width: 32px;
+  min-height: 16px;
+  padding: 0;
+  outline-color: transparent;
+  outline-style: none;
+  outline-width: 0;
+}
+
+switch:checked {
+  background-color: #2563eb;
+  border-color: #60a5fa;
+}
+
+switch slider {
+  background-color: #dbeafe;
+  border: 1px solid #1e3a5f;
+  border-radius: 999px;
+  min-width: 12px;
+  min-height: 12px;
+  margin: 1px;
+  box-shadow: none;
+}
+
+switch:disabled {
+  background-color: #101922;
+  border-color: #1e2c3a;
+}
+
+switch:disabled slider {
+  background-color: #52667a;
+  border-color: #1e2c3a;
 }
 
 /* --- data views --------------------------------------------------------- */
 
 treeview.view {
-  background-color: @cn_card;
+  background-color: @cn_panel;
   color: @cn_fg;
   border: none;
 }
 
 treeview.view:selected {
-  background-color: alpha(@cn_accent, 0.18);
+  background-color: #16324f;
   color: @cn_fg;
 }
 
 treeview.view header button {
   background-image: none;
-  background-color: @cn_bg_alt;
-  color: @cn_faint;
+  background-color: #0b131b;
+  color: #8ea4b8;
   border: none;
   border-bottom: 1px solid @cn_border;
   border-radius: 0;
-  padding: 8px 10px;
-  font-size: 11px;
-  font-weight: 700;
+  padding: 7px 9px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  min-height: 0;
 }
 
 treeview.view header button:hover {
-  background-color: @cn_card;
+  background-color: #111c27;
 }
 
 scrolledwindow.cn-frame {
   border: 1px solid @cn_border;
-  border-radius: 14px;
-  background-color: @cn_card;
+  border-radius: 3px;
+  background-color: @cn_panel;
 }
 
 list {
@@ -399,6 +686,359 @@ list row:selected {
   background-color: alpha(@cn_accent, 0.10);
 }
 
+scrollbar {
+  background-color: transparent;
+  border: none;
+}
+
+scrollbar slider {
+  background-color: #2a3e52;
+  border-radius: 2px;
+  min-width: 6px;
+  min-height: 6px;
+}
+
+scrollbar slider:hover {
+  background-color: #3c5872;
+}
+
+/* --- package registry + case file -------------------------------------- */
+
+.cn-registry-layout {
+  padding: 14px 16px 16px 16px;
+}
+
+.cn-panel {
+  background-color: @cn_panel;
+  border: 1px solid @cn_border;
+  border-radius: 4px;
+  padding: 12px 14px;
+}
+
+.cn-panel .cn-page-title,
+.cn-panel-title {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  color: @cn_fg;
+}
+
+.cn-registry-panel {
+  padding: 12px 14px 10px 14px;
+}
+
+.cn-registry-search {
+  min-height: 30px;
+  padding: 6px 10px;
+  font-size: 11px;
+  background-color: #0a1017;
+}
+
+.cn-chip-scroll {
+  background-color: transparent;
+  border: none;
+}
+
+.cn-filter-chip {
+  background-color: #0f1923;
+  border: 1px solid #26394c;
+  border-radius: 2px;
+  color: #aebfce;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  padding: 3px 7px;
+  min-height: 0;
+}
+
+.cn-filter-chip:hover {
+  background-color: #162534;
+  border-color: #3b82f6;
+  color: #e8f0f7;
+}
+
+.cn-filter-chip.cn-filter-chip-active {
+  background-color: #143a5e;
+  border-color: #3b82f6;
+  color: #eaf4ff;
+  box-shadow: inset 0 0 0 1px alpha(#60a5fa, 0.25);
+}
+
+.cn-filter-chip.cn-filter-chip-violation {
+  border-color: #6e2632;
+  color: #ff8a94;
+}
+
+.cn-filter-chip.cn-filter-chip-violation.cn-filter-chip-active {
+  background-color: #4a1821;
+  border-color: #ef4444;
+  color: #ffd7db;
+}
+
+.cn-registry-table {
+  background-color: #0b1219;
+  border: 1px solid @cn_border;
+  border-radius: 3px;
+}
+
+.cn-table-header {
+  background-color: #0c141c;
+  border-bottom: 1px solid @cn_border;
+  padding: 7px 10px;
+}
+
+.cn-table-head {
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: #8fa5b9;
+}
+
+.cn-registry-scroll {
+  background-color: transparent;
+  border: none;
+}
+
+list.cn-registry-list {
+  background-color: transparent;
+  padding: 0;
+}
+
+list.cn-registry-list row.cn-registry-row {
+  background-color: transparent;
+  border: none;
+  border-bottom: 1px solid #16212c;
+  border-left: 2px solid transparent;
+  border-radius: 0;
+  padding: 9px 9px;
+  margin: 0;
+  transition: background-color 100ms ease, border-color 100ms ease;
+}
+
+list.cn-registry-list row.cn-registry-row:hover {
+  background-color: #101b27;
+}
+
+list.cn-registry-list row.cn-registry-row:selected {
+  background-color: #132131;
+  border-left-color: #3b82f6;
+}
+
+list.cn-registry-list row.cn-registry-conflict {
+  background-color: #231218;
+  border-bottom-color: #3a1c24;
+}
+
+list.cn-registry-list row.cn-registry-conflict:hover {
+  background-color: #2b161e;
+}
+
+list.cn-registry-list row.cn-registry-conflict:selected {
+  background-color: #30171f;
+  border-left-color: #ef4444;
+}
+
+.cn-registry-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #eaf1f8;
+}
+
+.cn-registry-class {
+  font-size: 10px;
+  color: #9fb3c6;
+}
+
+.cn-registry-ok-line {
+  font-size: 9px;
+  font-weight: 600;
+  color: #4ade9c;
+}
+
+.cn-registry-conflict-line {
+  font-size: 9px;
+  font-weight: 600;
+  color: #ff7b86;
+}
+
+.cn-registry-update-line {
+  font-size: 9px;
+  font-weight: 600;
+  color: #f2c230;
+}
+
+.cn-registry-dim-line {
+  font-size: 9px;
+  color: #71869a;
+}
+
+.cn-mono {
+  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 9px;
+  color: #a9bbcc;
+}
+
+button.cn-row-button {
+  background-color: #111c27;
+  border: 1px solid #2e4459;
+  border-radius: 2px;
+  color: #d7e4f0;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  padding: 3px 7px;
+  min-height: 0;
+}
+
+button.cn-row-button:hover {
+  background-color: #19314a;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+.cn-registry-action-state {
+  font-size: 7px;
+  font-weight: 700;
+  color: #7f93a7;
+}
+
+.cn-registry-empty {
+  font-size: 10px;
+  color: #71869a;
+  padding: 20px;
+}
+
+/* Right-hand case file panel. */
+.cn-case-panel {
+  padding: 12px 13px 10px 13px;
+}
+
+.cn-case-file {
+  background-color: #101923;
+  border: 1px solid #223140;
+  border-radius: 3px;
+  padding: 10px;
+}
+
+.cn-case-name {
+  font-size: 12px;
+  font-weight: 800;
+  color: #f2f7fc;
+}
+
+.cn-case-meta {
+  font-size: 9px;
+  color: #8ea3b7;
+}
+
+.cn-schematic {
+  border-radius: 2px;
+}
+
+.cn-case-neutral-card,
+.cn-violation-card,
+.cn-case-ok-card {
+  border: 1px solid #223140;
+  border-radius: 3px;
+  padding: 9px 10px;
+}
+
+.cn-case-neutral-card {
+  background-color: #101923;
+}
+
+.cn-case-neutral-card .cn-case-report-title {
+  color: #b6c8d8;
+}
+
+.cn-violation-card {
+  background-color: #2a1219;
+  border-color: #6e2632;
+  box-shadow: inset 3px 0 #ef4444;
+}
+
+.cn-violation-card .cn-case-report-title {
+  color: #ff6b78;
+}
+
+.cn-violation-card .cn-case-report-desc {
+  color: #e3b6bc;
+}
+
+.cn-violation-card .cn-case-report-files {
+  color: #ffd0d5;
+}
+
+.cn-case-ok-card {
+  background-color: #0f241d;
+  border-color: #1d5b44;
+  box-shadow: inset 3px 0 #34d399;
+}
+
+.cn-case-ok-card .cn-case-report-title {
+  color: #5ee6ad;
+}
+
+.cn-case-report-title {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  color: #ff6b78;
+}
+
+.cn-case-report-desc {
+  font-size: 9px;
+  color: #c3d2df;
+}
+
+.cn-case-report-files {
+  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 8px;
+  color: #d7e4f0;
+}
+
+.cn-case-actions button {
+  padding: 7px 9px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+}
+
+.cn-case-actions button.cn-case-button {
+  background-color: #101a24;
+  border-color: #2a3b4d;
+  color: #d7e4f0;
+}
+
+.cn-case-actions button.cn-case-button:hover {
+  background-color: #172839;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+.cn-case-footer {
+  border-top: 1px solid #1b2937;
+  padding-top: 7px;
+  margin-top: 4px;
+  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 8px;
+  color: #8ea3b7;
+}
+
+/* --- logs --------------------------------------------------------------- */
+
+.cn-log-view {
+  font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
+  font-size: 10px;
+  background-color: #0a1017;
+  color: #b7cadb;
+}
+
+.cn-log-view text {
+  background-color: #0a1017;
+  color: #b7cadb;
+}
+
 /* --- store -------------------------------------------------------------- */
 
 .cn-store-grid {
@@ -409,7 +1049,7 @@ list row:selected {
 .cn-store-grid flowboxchild {
   padding: 4px;
   background: transparent;
-  transition: padding 140ms ease;
+  transition: padding 120ms ease;
 }
 
 .cn-store-grid flowboxchild:hover {
@@ -419,65 +1059,71 @@ list row:selected {
 .cn-store-card {
   background-color: @cn_card;
   border: 1px solid @cn_border;
-  border-radius: 14px;
+  border-radius: 4px;
   padding: 0;
   min-width: 260px;
   outline: 1px solid transparent;
   outline-offset: 1px;
-  transition: background-color 140ms ease, border-color 140ms ease,
-              box-shadow 140ms ease, outline-color 140ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease,
+              outline-color 120ms ease;
 }
 
-/* Only the card under the cursor gets the accent border and a small lift. */
 .cn-store-grid flowboxchild:hover .cn-store-card {
   background-color: @cn_card_hi;
-  border: 2px solid @cn_accent;
-  outline-color: alpha(@cn_accent, 0.35);
-  box-shadow: 0 6px 18px alpha(#000000, 0.28);
+  border: 1px solid #3b82f6;
+  outline-color: alpha(#3b82f6, 0.30);
+  box-shadow: none;
 }
 
 .cn-store-thumb {
-  background-color: #0b0d12;
-  border-radius: 12px 12px 0 0;
+  background-color: #0a1017;
+  border-radius: 3px 3px 0 0;
   min-height: 158px;
   color: @cn_faint;
 }
 
 .cn-store-name {
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 700;
   color: @cn_fg;
 }
 
 .cn-store-meta {
-  font-size: 12px;
+  font-size: 10px;
   color: @cn_faint;
 }
 
 .cn-store-summary {
-  font-size: 13px;
+  font-size: 11px;
   color: @cn_dim;
 }
 
 .cn-store-age {
-  background-color: alpha(@cn_error, 0.14);
-  color: @cn_error;
-  border-radius: 6px;
-  padding: 1px 6px;
-  font-size: 10px;
-  font-weight: 700;
+  background-color: #45161f;
+  color: #ff7b86;
+  border-radius: 2px;
+  padding: 1px 5px;
+  font-size: 8px;
+  font-weight: 800;
 }
 
 /* --- progress ----------------------------------------------------------- */
 
 progressbar trough {
   background-color: @cn_bg_alt;
-  border-radius: 999px;
-  min-height: 7px;
+  border-radius: 2px;
+  min-height: 5px;
 }
 
 progressbar progress {
-  background-image: linear-gradient(to right, #7184f3, #98a7ff);
-  border-radius: 999px;
-  min-height: 7px;
+  background-image: none;
+  background-color: @cn_accent;
+  border-radius: 2px;
+  min-height: 5px;
+}
+
+tooltip {
+  background-color: #0d1721;
+  border: 1px solid @cn_border_hi;
+  color: @cn_fg;
 }

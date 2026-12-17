@@ -1,5 +1,5 @@
 {
-  description = "Cyber Nexus — curated Cyberpunk 2077 mod pack manager";
+  description = "NCPD — curated Cyberpunk 2077 mod pack manager";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -8,9 +8,9 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
 
-      cyber-nexus = pkgs.stdenv.mkDerivation {
-        pname = "cyber-nexus";
-        version = "0.1.4";
+      ncpd = pkgs.stdenv.mkDerivation {
+        pname = "ncpd";
+        version = "0.2.0";
         src = self;
 
         nativeBuildInputs = with pkgs; [
@@ -32,28 +32,28 @@
         ];
 
         mesonFlags = [
-          "-Dgithub_repo=0pl1v10n/cyber-nexus"
+          "-Dgithub_repo=0pl1v10n/ncpd"
         ];
 
         doCheck = false;
 
         meta = with pkgs.lib; {
           description = "Curated Cyberpunk 2077 mod pack manager";
-          homepage = "https://github.com/0pl1v10n/cyber-nexus";
+          homepage = "https://github.com/0pl1v10n/ncpd";
           license = licenses.gpl3Plus;
-          mainProgram = "cyber-nexus";
+          mainProgram = "ncpd";
           platforms = platforms.linux;
         };
       };
     in
     {
       packages.${system} = {
-        default = cyber-nexus;
-        cyber-nexus = cyber-nexus;
+        default = ncpd;
+        ncpd = ncpd;
       };
 
       overlays.default = final: prev: {
-        cyber-nexus = cyber-nexus;
+        ncpd = ncpd;
       };
 
       nixosModules.default = import ./nix/module.nix { inherit self; };

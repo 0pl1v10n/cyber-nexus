@@ -37,4 +37,4 @@ jobs:
         run: xvfb-run -a meson test -C build
 
       - name: Validate the curated pack
-        run: ./build/cyber-nexus --validate-pack pack/pack.json
+        run: ./build/ncpd --validate-pack pack/pack.json

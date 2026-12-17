@@ -19,11 +19,12 @@
 #include "cn-settings.h"
 #include "cn-steam.h"
 #include "cn-updates.h"
+#include "cn-util.h"
 
 static const gchar *
 personal_prefixes (void)
 {
-  const gchar *prefixes = g_getenv ("CYBER_NEXUS_LOCAL_PREFIXES");
+  const gchar *prefixes = cn_env_override ("LOCAL_PREFIXES");
   return prefixes != NULL ? prefixes : "Sky0_";
 }
 
@@ -321,7 +322,7 @@ resolve_playstyle (int argc, char **argv)
 
   if (style_id == NULL)
     {
-      g_printerr ("usage: cyber-nexus --resolve <playstyle-id> "
+      g_printerr ("usage: ncpd --resolve <playstyle-id> "
                   "[--pack <file>]\n");
       return 2;
     }
@@ -415,6 +416,14 @@ selection_for_command (int argc, char **argv, CnPack *pack)
   gchar *default_path = cn_selection_default_path ();
   CnSelection *selection = cn_selection_load (
     explicit_sel != NULL ? explicit_sel : default_path);
+
+  if (selection == NULL && explicit_sel == NULL)
+    {
+      gchar *legacy = cn_selection_legacy_path ();
+
+      selection = cn_selection_load (legacy);
+      g_free (legacy);
+    }
 
   g_free (default_path);
 
@@ -561,7 +570,7 @@ switch_command (int argc, char **argv)
 
   if (playstyle == NULL || *playstyle == '\0')
     {
-      g_printerr ("usage: cyber-nexus --switch <playstyle-id>\n");
+      g_printerr ("usage: ncpd --switch <playstyle-id>\n");
       return 2;
     }
 
@@ -865,7 +874,7 @@ update_pack_command (int argc, char **argv)
   gchar *dest = g_strdup (option_value (argc, argv, "--dest"));
 
   if (dest == NULL)
-    dest = g_build_filename (g_get_user_data_dir (), "cyber-nexus",
+    dest = g_build_filename (g_get_user_data_dir (), "ncpd",
                              "pack.json", NULL);
 
   gchar *parent = g_path_get_dirname (dest);
@@ -919,7 +928,7 @@ download_command (int argc, char **argv)
 
   if (url == NULL || dest == NULL)
     {
-      g_printerr ("usage: cyber-nexus --download <url> --dest <file>\n");
+      g_printerr ("usage: ncpd --download <url> --dest <file>\n");
       return 2;
     }
 
@@ -988,7 +997,7 @@ oauth_callback_command (int argc, char **argv)
 
   if (url == NULL)
     {
-      g_printerr ("usage: cyber-nexus --oauth-callback <nxm-url>\n");
+      g_printerr ("usage: ncpd --oauth-callback <nxm-url>\n");
       return 2;
     }
 
@@ -1082,7 +1091,7 @@ connect_command (int argc, char **argv)
 
   if (id == NULL || *id == '\0')
     {
-      g_printerr ("usage: cyber-nexus --connect <provider> [--server <id>]\n");
+      g_printerr ("usage: ncpd --connect <provider> [--server <id>]\n");
       return 2;
     }
 
@@ -1134,7 +1143,7 @@ install_archive_command (int argc, char **argv)
 
   if (archive == NULL || *archive == '\0')
     {
-      g_printerr ("usage: cyber-nexus --install-archive <file> "
+      g_printerr ("usage: ncpd --install-archive <file> "
                   "[--name <folder>] [--mod-id N] [--file-id N] "
                   "[--version V] [--author A] [--mods-dir DIR]\n");
       return 2;
@@ -1282,9 +1291,9 @@ print_usage (const gchar *program)
   g_print ("  --log-file <path>       Override the log file location\n");
   g_print ("  (GUI) Updates → Open log file\n\n");
   g_print ("Environment:\n");
-  g_print ("  CYBER_NEXUS_MODS_DIR, CYBER_NEXUS_LOCAL_PREFIXES,\n");
-  g_print ("  CYBER_NEXUS_PACK_FILE, STEAM_ROOT,\n");
-  g_print ("  CYBER_NEXUS_LOG_FILE, CYBER_NEXUS_NO_UPDATE_CHECK\n");
+  g_print ("  NCPD_MODS_DIR, NCPD_LOCAL_PREFIXES,\n");
+  g_print ("  NCPD_PACK_FILE, STEAM_ROOT,\n");
+  g_print ("  NCPD_LOG_FILE, NCPD_NO_UPDATE_CHECK\n");
 }
 
 int
@@ -1307,7 +1316,7 @@ main (int argc, char **argv)
 
   if (show_version)
     {
-      g_print ("Cyber Nexus %s\n", CN_VERSION);
+      g_print ("NCPD %s\n", CN_VERSION);
       return 0;
     }
 
@@ -1369,7 +1378,7 @@ main (int argc, char **argv)
   if (argc > 1 && g_strcmp0 (argv[1], "--whoami") == 0)
     return whoami_command (argc, argv);
 
-  g_set_application_name ("Cyber Nexus");
+  g_set_application_name ("NCPD");
 
   CnApp *app = cn_app_new ();
   int status = g_application_run (G_APPLICATION (app), argc, argv);

@@ -64,7 +64,10 @@ finish (gpointer user_data)
 
   g_print ("UI smoke: %u/%u widgets mapped\n", mapped, total);
 
-  const gchar *image = g_getenv ("CN_SMOKE_IMAGE");
+  const gchar *image = g_getenv ("NCPD_SMOKE_IMAGE");
+
+  if (image == NULL)
+    image = g_getenv ("CN_SMOKE_IMAGE");
 
   if (image != NULL && gtk_widget_get_realized (window))
     {
@@ -99,7 +102,10 @@ static gboolean
 select_page (gpointer user_data)
 {
   GtkWidget *window = user_data;
-  const gchar *page = g_getenv ("CN_SMOKE_PAGE");
+  const gchar *page = g_getenv ("NCPD_SMOKE_PAGE");
+
+  if (page == NULL)
+    page = g_getenv ("CN_SMOKE_PAGE");
   GtkWidget *stack = NULL;
 
   if (page != NULL && find_stack (window, &stack))
@@ -136,7 +142,7 @@ main (int argc, char **argv)
   cn_theme_init ();
 
   GtkApplication *app = gtk_application_new (
-    "io.github._0pl1v10n.CyberNexus.UiSmoke", G_APPLICATION_NON_UNIQUE);
+    "io.github._0pl1v10n.NCPD.UiSmoke", G_APPLICATION_NON_UNIQUE);
 
   g_signal_connect (app, "activate", G_CALLBACK (on_activate), NULL);
 

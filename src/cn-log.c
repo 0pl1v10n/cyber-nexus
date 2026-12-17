@@ -1,5 +1,6 @@
 #include "cn-log.h"
 
+#include "cn-util.h"
 #include "config.h"
 
 #include <errno.h>
@@ -91,13 +92,13 @@ static void
 fatal_signal (gint signal_number)
 {
   static const gchar intro[] =
-    "\n[Cyber Nexus] FATAL: the process received a terminating signal.\n"
-    "[Cyber Nexus] A backtrace follows; share it when reporting the bug.\n";
-  static const gchar segv[] = "[Cyber Nexus] Signal: SIGSEGV\n";
-  static const gchar abrt[] = "[Cyber Nexus] Signal: SIGABRT\n";
-  static const gchar bus[] = "[Cyber Nexus] Signal: SIGBUS\n";
-  static const gchar fpe[] = "[Cyber Nexus] Signal: SIGFPE\n";
-  static const gchar ill[] = "[Cyber Nexus] Signal: SIGILL\n";
+    "\n[NCPD] FATAL: the process received a terminating signal.\n"
+    "[NCPD] A backtrace follows; share it when reporting the bug.\n";
+  static const gchar segv[] = "[NCPD] Signal: SIGSEGV\n";
+  static const gchar abrt[] = "[NCPD] Signal: SIGABRT\n";
+  static const gchar bus[] = "[NCPD] Signal: SIGBUS\n";
+  static const gchar fpe[] = "[NCPD] Signal: SIGFPE\n";
+  static const gchar ill[] = "[NCPD] Signal: SIGILL\n";
 
   gint fd = log_fd >= 0 ? log_fd : STDERR_FILENO;
   write_all (fd, intro, sizeof (intro) - 1);
@@ -120,8 +121,8 @@ fatal_signal (gint signal_number)
     backtrace_symbols_fd (frames, count, fd);
 #endif
 
-  write_all (fd, "[Cyber Nexus] End backtrace.\n",
-             strlen ("[Cyber Nexus] End backtrace.\n"));
+  write_all (fd, "[NCPD] End backtrace.\n",
+             strlen ("[NCPD] End backtrace.\n"));
 
   struct sigaction action;
   memset (&action, 0, sizeof (action));
@@ -153,11 +154,11 @@ default_log_path (void)
   if (state == NULL || *state == '\0')
     {
       const gchar *home = g_get_home_dir ();
-      return g_build_filename (home, ".local", "state", "cyber-nexus",
-                               "cyber-nexus.log", NULL);
+      return g_build_filename (home, ".local", "state", "ncpd",
+                               "ncpd.log", NULL);
     }
 
-  return g_build_filename (state, "cyber-nexus", "cyber-nexus.log", NULL);
+  return g_build_filename (state, "ncpd", "ncpd.log", NULL);
 }
 
 static gint
@@ -188,7 +189,7 @@ cn_log_init (const gchar *requested_path, gboolean verbose)
 
   const gchar *override = requested_path != NULL && *requested_path != '\0'
                             ? requested_path
-                            : g_getenv ("CYBER_NEXUS_LOG_FILE");
+                            : cn_env_override ("LOG_FILE");
   log_path = override != NULL && *override != '\0'
                ? g_strdup (override)
                : default_log_path ();
@@ -205,7 +206,7 @@ cn_log_init (const gchar *requested_path, gboolean verbose)
 
   if (log_fd < 0)
     {
-      g_printerr ("[Cyber Nexus] Cannot open log file '%s': %s\n", log_path,
+      g_printerr ("[NCPD] Cannot open log file '%s': %s\n", log_path,
                   g_strerror (errno));
       g_free (parent);
       g_free (log_path);
@@ -217,7 +218,7 @@ cn_log_init (const gchar *requested_path, gboolean verbose)
   g_log_set_writer_func (log_writer, NULL, NULL);
   install_signal_handlers ();
 
-  g_info ("Cyber Nexus %s started (pid %ld)", CN_VERSION, (long) getpid ());
+  g_info ("NCPD %s started (pid %ld)", CN_VERSION, (long) getpid ());
   g_info ("Log file: %s", log_path);
   g_debug ("Debug logging enabled");
 }
@@ -231,7 +232,7 @@ cn_log_shutdown (void)
   log_initialised = FALSE;
 
   if (log_fd >= 0)
-    write_line (log_fd, "[Cyber Nexus] Session ended.");
+    write_line (log_fd, "[NCPD] Session ended.");
 
   if (log_fd >= 0)
     close (log_fd);

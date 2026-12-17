@@ -7,7 +7,7 @@
 #define CN_SETTINGS_MAX_STORE_PAGE_SIZE 60
 
 /* Persistent application settings stored in
- * ~/.config/cyber-nexus/settings.ini. */
+ * ~/.config/ncpd/settings.ini. */
 typedef struct
 {
   gchar *client_id;       /* Nexus OAuth client id */
@@ -15,7 +15,7 @@ typedef struct
   gchar *pack_source_url; /* remote pack manifest URL */
   gchar *github_repo;     /* owner/name used for app and pack updates */
 
-  gchar *mods_dir;        /* optional Cyber Nexus mod library override */
+  gchar *mods_dir;        /* optional NCPD mod library override */
   gchar *downloads_dir;   /* optional downloads directory override */
   gchar *amethyst_dir;    /* optional Amethyst game staging/config directory */
 

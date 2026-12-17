@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Cyber Nexus
+Name=NCPD
 GenericName=Cyberpunk 2077 Mod Pack
 Comment=Curated Cyberpunk 2077 mod pack manager for Linux
-Exec=cyber-nexus %u
-Icon=io.github._0pl1v10n.CyberNexus
+Exec=ncpd %u
+Icon=io.github._0pl1v10n.NCPD
 Terminal=false
 Categories=Game;
 Keywords=cyberpunk;mods;nexus;proton;steam;modpack;

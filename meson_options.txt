@@ -1,2 +1,2 @@
-option('github_repo', type: 'string', value: '0pl1v10n/cyber-nexus',
+option('github_repo', type: 'string', value: '0pl1v10n/ncpd',
        description: 'GitHub owner/repository used for app and pack updates')
